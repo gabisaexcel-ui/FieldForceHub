@@ -75,6 +75,16 @@ export async function saveSelfieLocally(key: string, dataUrl: string): Promise<s
 export async function getSelfieLocally(key: string): Promise<string | null> {
   if (!key) return null;
 
+  // Jika key sudah berupa Data URL (base64) atau HTTP/Blob link, langsung gunakan
+  if (
+    key.startsWith("data:") ||
+    key.startsWith("http://") ||
+    key.startsWith("https://") ||
+    key.startsWith("blob:")
+  ) {
+    return key;
+  }
+
   // 1. Cek memory cache
   if (memoryCache.has(key)) {
     return memoryCache.get(key) || null;

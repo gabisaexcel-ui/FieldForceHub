@@ -339,7 +339,7 @@ export async function checkUserCheckedInToday(
 export async function submitAttendance(
   account: DemoAccount,
   options?: AttendanceSubmitPayload
-): Promise<{ success: boolean; record: LiveAttendanceItem; error?: string }> {
+): Promise<{ success: boolean; record: LiveAttendanceItem; error?: string; isOffline?: boolean }> {
   const now = new Date();
   const workDate = options?.workDate || now.toISOString().split("T")[0];
 
@@ -490,11 +490,20 @@ export async function submitAttendance(
       });
     } catch (err: any) {
       console.error("attendance submit error:", err);
-      return {
-        success: false,
-        record: {} as any,
-        error: err?.message || "Gagal menyimpan presensi ke Supabase",
-      };
+      const isNetworkError =
+        err?.message?.includes("Failed to fetch") ||
+        err?.message?.includes("NetworkError") ||
+        err?.name === "TypeError";
+
+      if (isNetworkError) {
+        console.warn("Supabase unreachable (server down/paused/invalid host), saving to offline storage...", err);
+      } else {
+        return {
+          success: false,
+          record: {} as any,
+          error: err?.message || "Gagal menyimpan presensi ke Supabase",
+        };
+      }
     }
   }
 
@@ -530,7 +539,7 @@ export async function submitAttendance(
   window.dispatchEvent(new CustomEvent("fieldforce:attendance-updated", { detail: record }));
   window.dispatchEvent(new CustomEvent("fieldforce:data-changed"));
 
-  return { success: true, record };
+  return { success: true, record, isOffline: !insertedId };
 }
 
 /**

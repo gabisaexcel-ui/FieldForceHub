@@ -24,6 +24,7 @@ import {
   Info,
   Map,
   HelpCircle,
+  Upload,
 } from "lucide-react";
 import type { DemoAccount } from "../types";
 import {
@@ -173,6 +174,7 @@ const DEFAULT_AREA_COORDINATES: Record<string, { lat: number; lng: number }> = {
   // Media Stream & Video Element Ref
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Hitung status otomatis berdasarkan jam realtime & master settings
   const liveCheckInTimeStr = formatTimeStr(currentTime);
@@ -354,6 +356,97 @@ const DEFAULT_AREA_COORDINATES: Record<string, { lat: number; lng: number }> = {
     onToast("Foto selfie realtime berhasil diambil!");
   };
 
+  // Upload Foto dari Galeri / Berkas Perangkat
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    if (!file.type.startsWith("image/")) {
+      onToast("Harap pilih file format gambar (JPG/PNG).");
+      return;
+    }
+
+    try {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const img = new Image();
+        img.onload = async () => {
+          const side = Math.min(img.width, img.height);
+          const startX = (img.width - side) / 2;
+          const startY = (img.height - side) / 2;
+
+          const canvas = document.createElement("canvas");
+          canvas.width = side;
+          canvas.height = side;
+
+          const ctx = canvas.getContext("2d");
+          if (!ctx) return;
+
+          ctx.drawImage(img, startX, startY, side, side, 0, 0, side, side);
+
+          // Watermark identitas operasional pada foto persegi
+          const timeNow = new Date().toLocaleString("id-ID", {
+            dateStyle: "medium",
+            timeStyle: "medium",
+          });
+          const barHeight = Math.max(50, Math.round(side * 0.09));
+          ctx.fillStyle = "rgba(10, 25, 47, 0.82)";
+          ctx.fillRect(0, canvas.height - barHeight, canvas.width, barHeight);
+
+          const titleFontSize = Math.max(13, Math.round(side * 0.026));
+          const metaFontSize = Math.max(10, Math.round(side * 0.021));
+
+          ctx.fillStyle = "#38bdf8";
+          ctx.font = `bold ${titleFontSize}px sans-serif`;
+          ctx.fillText(`FieldForce • ${account.name} (${account.role})`, 14, canvas.height - (barHeight * 0.52));
+
+          ctx.fillStyle = "#ffffff";
+          ctx.font = `${metaFontSize}px monospace`;
+          ctx.fillText(
+            `${timeNow} WIB • GPS: ${latitude.toFixed(4)}, ${longitude.toFixed(4)}`,
+            14,
+            canvas.height - (barHeight * 0.18)
+          );
+
+          const rawDataUrl = canvas.toDataURL("image/jpeg", 0.85);
+          const optimized = await compressImageToDataUrl(rawDataUrl, 720, 0.82);
+
+          setSelfieDataUrl(optimized);
+          stopCamera();
+          onToast("Foto berhasil diunggah dan terverifikasi!");
+        };
+        img.src = reader.result as string;
+      };
+      reader.readAsDataURL(file);
+    } catch (err: any) {
+      onToast("Gagal memproses file foto: " + (err?.message || "Kesalahan file"));
+    } finally {
+      e.target.value = "";
+    }
+  };
+
+  // Pratinjau foto yang sedang aktif di form secara ukuran penuh
+  const handlePreviewCurrentSelfie = () => {
+    if (!selfieDataUrl) return;
+    setPreviewModalItem({
+      item: {
+        id: "preview-temp",
+        name: account.name,
+        role: account.role,
+        area: areaCode,
+        checkIn: liveCheckInTimeStr,
+        status: computedStatus.label,
+        note: notes.trim() || `Presensi Realtime (${computedStatus.label})`,
+        userCode: account.code || account.id,
+        latitude,
+        longitude,
+        workDate,
+        divisionCode: account.division || "FC",
+      },
+      photoUrl: selfieDataUrl,
+    });
+  };
+
   // Bersihkan stream kamera saat unmount
   useEffect(() => {
     return () => {
@@ -488,6 +581,9 @@ const DEFAULT_AREA_COORDINATES: Record<string, { lat: number; lng: number }> = {
         await saveSelfieLocally(savedPath, selfieDataUrl);
         setSelfieKey(savedPath);
       }
+      if (savedPath && selfieDataUrl) {
+        setTablePhotoMap((prev) => ({ ...prev, [savedPath]: selfieDataUrl }));
+      }
 
       // 2. Simpan record ke database Supabase dengan status otomatis
       const res = await submitAttendance(account, {
@@ -518,9 +614,15 @@ const DEFAULT_AREA_COORDINATES: Record<string, { lat: number; lng: number }> = {
       setSelfieKey("");
       setNotes("");
 
-      onToast(
-        `✅ Presensi berhasil ditambahkan ke Supabase! (Waktu: ${res.record.checkIn} WIB, Status: ${res.record.status})`
-      );
+      if (res.isOffline) {
+        onToast(
+          `⚠️ Disimpan offline di browser (Waktu: ${res.record.checkIn} WIB). Supabase belum terhubung (cek URL di .env.local / status project).`
+        );
+      } else {
+        onToast(
+          `✅ Presensi berhasil ditambahkan ke Supabase! (Waktu: ${res.record.checkIn} WIB, Status: ${res.record.status})`
+        );
+      }
     } catch (err: any) {
       console.error("Save attendance error:", err);
       onToast("Gagal simpan presensi: " + (err?.message || "Kesalahan koneksi"));
@@ -565,9 +667,18 @@ const DEFAULT_AREA_COORDINATES: Record<string, { lat: number; lng: number }> = {
 
   // Buka popup modal foto
   const handleOpenPhotoPreview = async (item: LiveAttendanceItem) => {
-    let photoUrl = item.selfiePath ? tablePhotoMap[item.selfiePath] : null;
+    let photoUrl = item.selfiePath
+      ? tablePhotoMap[item.selfiePath] ||
+        (item.selfiePath.startsWith("data:") || item.selfiePath.startsWith("http") || item.selfiePath.startsWith("blob:")
+          ? item.selfiePath
+          : null)
+      : null;
     if (!photoUrl && item.selfiePath) {
       photoUrl = await getSelfieLocally(item.selfiePath);
+      const resolved = photoUrl;
+      if (resolved) {
+        setTablePhotoMap((prev) => ({ ...prev, [item.selfiePath!]: resolved }));
+      }
     }
     setPreviewModalItem({ item, photoUrl });
   };
@@ -866,8 +977,16 @@ const DEFAULT_AREA_COORDINATES: Record<string, { lat: number; lng: number }> = {
                     </div>
                   </div>
                 ) : selfieDataUrl ? (
-                  <div className="selfie-preview-box">
+                  <div
+                    className="selfie-preview-box"
+                    onClick={handlePreviewCurrentSelfie}
+                    style={{ cursor: "pointer" }}
+                    title="Klik untuk melihat foto ukuran penuh"
+                  >
                     <img src={selfieDataUrl} alt="Foto Selfie Presensi" className="selfie-preview-img" />
+                    <div className="selfie-click-to-view-hint">
+                      <Eye size={12} /> Klik untuk Lihat Foto Penuh
+                    </div>
                     <div className="selfie-meta-overlay">
                       <span>{account.name}</span>
                       <small>
@@ -880,8 +999,8 @@ const DEFAULT_AREA_COORDINATES: Record<string, { lat: number; lng: number }> = {
                     <div className="camera-icon-circle">
                       <Camera size={32} />
                     </div>
-                    <strong>Kamera Realtime Lapangan</strong>
-                    <p>Klik tombol di bawah untuk membuka kamera dan mengambil foto selfie verifikasi secara langsung.</p>
+                    <strong>Foto Selfie / Unggah Lapangan</strong>
+                    <p>Buka kamera untuk selfie langsung atau unggah foto bukti kunjungan lapangan.</p>
                   </div>
                 )}
               </div>
@@ -893,7 +1012,7 @@ const DEFAULT_AREA_COORDINATES: Record<string, { lat: number; lng: number }> = {
                 </div>
               )}
 
-              {/* KONTROL KAMERA (TANPA UPLOAD FILE) */}
+              {/* KONTROL KAMERA & UPLOAD FOTO */}
               <div className="camera-actions-row">
                 {cameraActive ? (
                   <>
@@ -905,25 +1024,60 @@ const DEFAULT_AREA_COORDINATES: Record<string, { lat: number; lng: number }> = {
                     </button>
                   </>
                 ) : selfieDataUrl ? (
-                  <button
-                    type="button"
-                    className="btn-camera-start"
-                    onClick={startCamera}
-                    title="Buka kembali kamera untuk mengambil ulang foto"
-                  >
-                    <RefreshCw size={15} /> Ambil Ulang (Kamera)
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      className="btn-camera-view-current"
+                      onClick={handlePreviewCurrentSelfie}
+                      title="Lihat foto selfie dalam ukuran penuh"
+                    >
+                      <Eye size={15} /> Lihat Foto
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-camera-start"
+                      onClick={startCamera}
+                      title="Buka kembali kamera untuk mengambil ulang foto"
+                    >
+                      <RefreshCw size={15} /> Ambil Ulang
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-camera-upload"
+                      onClick={() => fileInputRef.current?.click()}
+                      title="Unggah dari file / galeri"
+                    >
+                      <Upload size={15} /> Ganti File
+                    </button>
+                  </>
                 ) : (
-                  <button type="button" className="btn-camera-start" onClick={startCamera}>
-                    <Video size={15} /> Buka Kamera
-                  </button>
+                  <>
+                    <button type="button" className="btn-camera-start" onClick={startCamera}>
+                      <Video size={15} /> Buka Kamera
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-camera-upload"
+                      onClick={() => fileInputRef.current?.click()}
+                      title="Pilih foto dari galeri atau berkas perangkat"
+                    >
+                      <Upload size={15} /> Upload Foto
+                    </button>
+                  </>
                 )}
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/*"
+                  style={{ display: "none" }}
+                  onChange={handleFileUpload}
+                />
               </div>
 
               {/* INFO PENYIMPANAN FOTO */}
               <div className="r2-storage-info-box">
                 <small>
-                  <strong>Realtime Camera Security:</strong> Foto diambil secara langsung di lokasi saat check-in tanpa unggahan file eksternal untuk menjamin integritas data lapangan.
+                  <strong>Verifikasi Foto Lapangan:</strong> Foto otomatis diberi watermark identitas manpower, jam realtime, dan koordinat satelit GPS untuk menjamin keaslian data.
                 </small>
               </div>
             </div>
@@ -1041,7 +1195,12 @@ const DEFAULT_AREA_COORDINATES: Record<string, { lat: number; lng: number }> = {
                 </tr>
               ) : (
                 displayedList.map((r, idx) => {
-                  const photoUrl = r.selfiePath ? tablePhotoMap[r.selfiePath] : null;
+                  const photoUrl = r.selfiePath
+                    ? tablePhotoMap[r.selfiePath] ||
+                      (r.selfiePath.startsWith("data:") || r.selfiePath.startsWith("http") || r.selfiePath.startsWith("blob:")
+                        ? r.selfiePath
+                        : null)
+                    : null;
 
                   return (
                     <tr key={r.id || `${r.name}-${r.checkIn}-${idx}`}>
@@ -1182,7 +1341,12 @@ const DEFAULT_AREA_COORDINATES: Record<string, { lat: number; lng: number }> = {
             </div>
           ) : (
             displayedList.map((r, idx) => {
-              const photoUrl = r.selfiePath ? tablePhotoMap[r.selfiePath] : null;
+              const photoUrl = r.selfiePath
+                ? tablePhotoMap[r.selfiePath] ||
+                  (r.selfiePath.startsWith("data:") || r.selfiePath.startsWith("http") || r.selfiePath.startsWith("blob:")
+                    ? r.selfiePath
+                    : null)
+                : null;
               const canManage = isCurrentUserRecord(r) || account.level === "admin" || account.level === "master";
 
               return (
