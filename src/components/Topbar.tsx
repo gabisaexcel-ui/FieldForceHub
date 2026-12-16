@@ -1,6 +1,11 @@
-import { Bell, ChevronDown, LogOut, Menu, Search, UserPen, Wifi } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
-import type { DemoAccount } from "../types";
+import { Bell, CheckCheck, ChevronDown, LogOut, Menu, Search, UserPen, Wifi } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  getNotificationsForAccount,
+  markAllNotificationsRead,
+  markNotificationRead,
+} from "../lib/notificationService";
+import type { AppNotification, DemoAccount, ModuleKey } from "../types";
 import { ProfileModal } from "./ProfileModal";
 
 interface TopbarProps {
@@ -8,6 +13,7 @@ interface TopbarProps {
   realtimeConnected: boolean;
   onAccountChange: (account: DemoAccount) => void;
   onOpenMenu: () => void;
+  onNavigate?: (key: ModuleKey) => void;
   onToast?: (message: string) => void;
   onLogout?: () => void;
 }
@@ -17,20 +23,38 @@ export function Topbar({
   realtimeConnected,
   onAccountChange,
   onOpenMenu,
+  onNavigate,
   onToast,
   onLogout,
 }: TopbarProps) {
   const [profileOpen, setProfileOpen] = useState(false);
+  const [notifOpen, setNotifOpen] = useState(false);
   const [profileModalOpen, setProfileModalOpen] = useState(false);
+  const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const profileRef = useRef<HTMLDivElement>(null);
+  const notifRef = useRef<HTMLDivElement>(null);
+
+  const loadNotifications = useCallback(() => {
+    setNotifications(getNotificationsForAccount(account));
+  }, [account]);
+
+  useEffect(() => {
+    loadNotifications();
+    const sync = () => loadNotifications();
+    window.addEventListener("fieldforce:notifications-changed", sync);
+    return () => window.removeEventListener("fieldforce:notifications-changed", sync);
+  }, [loadNotifications]);
 
   useEffect(() => {
     const close = (event: MouseEvent) => {
       if (!profileRef.current?.contains(event.target as Node)) setProfileOpen(false);
+      if (!notifRef.current?.contains(event.target as Node)) setNotifOpen(false);
     };
     document.addEventListener("mousedown", close);
     return () => document.removeEventListener("mousedown", close);
   }, []);
+
+  const unreadCount = notifications.filter((n) => !n.isRead).length;
 
   const handleToast = (msg: string) => {
     if (onToast) onToast(msg);
@@ -81,17 +105,57 @@ export function Topbar({
             {account.role} • {account.level.toUpperCase()}
           </div>
 
-          {/* Rounded Notification Button with Badge */}
-          <button
-            className="notification-pill-btn"
-            aria-label="Notifikasi"
-            onClick={() =>
-              handleToast("Notifikasi terbaru: Anda telah login sebagai " + account.name)
-            }
-          >
-            <Bell size={18} />
-            <span className="notification-badge-dot" />
-          </button>
+          {/* Rounded Notification Button with Live Popover */}
+          <div className="profile-switcher" ref={notifRef}>
+            <button
+              className="notification-pill-btn"
+              aria-label="Notifikasi"
+              onClick={() => setNotifOpen((v) => !v)}
+            >
+              <Bell size={18} />
+              {unreadCount > 0 && <span className="notification-badge-dot" />}
+            </button>
+
+            {notifOpen && (
+              <div className="profile-dropdown-menu notif-popover-menu">
+                <div className="notif-popover-head">
+                  <strong>Notifikasi ({unreadCount} baru)</strong>
+                  {unreadCount > 0 && (
+                    <button
+                      type="button"
+                      className="text-link-btn"
+                      onClick={() => markAllNotificationsRead(account)}
+                    >
+                      <CheckCheck size={13} /> Tandai dibaca
+                    </button>
+                  )}
+                </div>
+                <div className="notif-popover-list">
+                  {notifications.length === 0 ? (
+                    <div className="muted-text" style={{ padding: 16, textAlign: "center", fontSize: 12 }}>
+                      Belum ada notifikasi.
+                    </div>
+                  ) : (
+                    notifications.slice(0, 12).map((n) => (
+                      <button
+                        key={n.id}
+                        type="button"
+                        className={`notif-item-btn ${n.isRead ? "read" : "unread"}`}
+                        onClick={() => {
+                          markNotificationRead(n.id);
+                          setNotifOpen(false);
+                          onNavigate?.(n.moduleKey);
+                        }}
+                      >
+                        <strong>{n.title}</strong>
+                        <small>{n.body}</small>
+                      </button>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
 
           {/* User Avatar Circle with Account Profile Dropdown (HANYA AKUN PENGGUNA SENDIRI) */}
           <div className="profile-switcher" ref={profileRef}>

@@ -13,12 +13,13 @@ const userModules: Record<OperationalRole, ModuleKey[]> = {
     "expenses",
     "violations",
     "reports",
+    "master-data",
   ],
   MD: ["dashboard", "attendance", "leave", "programs", "expenses", "violations", "reports"],
   MDPS: ["dashboard", "attendance", "leave", "programs", "expenses", "violations", "reports"],
-  Salesman: ["dashboard", "attendance", "leave", "skp", "programs", "expenses", "violations", "reports"],
+  Salesman: ["dashboard", "attendance", "leave", "skp", "programs", "sellout", "expenses", "violations", "reports"],
   TS: ["dashboard", "skp", "programs", "reports"],
-  KAM: ["dashboard", "skp", "programs", "expenses", "reports"],
+  KAM: ["dashboard", "skp", "programs", "sellout", "expenses", "reports"],
 };
 
 // Modul khusus Administrasi & Pengelolaan Akun
@@ -46,12 +47,16 @@ export function visibleModules(account: DemoAccount): ModuleKey[] {
     return [...new Set([...userModules[account.role], "users", "master-data"])] as ModuleKey[];
   }
 
-  // User Lapangan: Hanya modul operasional tugas lapangan mandiri (TIDAK ADA Kelola Akun/Master Data)
+  // User Lapangan: Modul operasional tugas lapangan (FC lapangan juga mendapat akses master-data)
   return userModules[account.role];
 }
 
 export function canManageUsers(level: AccountLevel) {
   return level === "master" || level === "admin";
+}
+
+export function canReviewOperational(account: DemoAccount) {
+  return account.level === "master" || account.level === "admin" || account.role === "FC";
 }
 
 export function scopeLabel(account: DemoAccount) {

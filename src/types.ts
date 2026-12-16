@@ -60,46 +60,72 @@ export type RequestStatus =
   | "Approved"
   | "Rejected"
   | "Menunggu HO TTD"
-  | "Final Approved";
+  | "Final Approved"
+  | "Cancelled";
 
-export type LeaveType = "annual_leave" | "sick" | "off_swap" | "adjustment" | "cancellation";
+export type LeaveType =
+  | "annual_leave"
+  | "sick"
+  | "off_swap"
+  | "adjustment"
+  | "cancellation";
 
 export interface LeaveRequest {
   id: string;
   employee: string;
+  userCode?: string;
   role: OperationalRole;
   area: string;
   type: LeaveType;
   typeLabel: string;
   dates: string;
+  startDate?: string;
+  endDate?: string;
+  swapOriginalDate?: string;
+  swapTargetDate?: string;
   days: number;
   reason: string;
   status: RequestStatus;
   updatedAt: string;
   evidenceUrl?: string;
+  evidenceKey?: string;
   fcSignature?: string;
   hoSignatureUploaded?: boolean;
+  hoSignedFileKey?: string;
+  hoSignedFileName?: string;
+  rejectionReason?: string;
+  balanceDeducted?: boolean;
 }
 
 export interface ExpenseClaim {
   id: string;
   employee: string;
+  userCode?: string;
   role: OperationalRole;
   position: string;
   area: string;
   type: "ATK" | "Parkir" | "PARKIR";
   amount: number;
   date: string;
+  periodKey?: string;
   receiptPhoto?: string;
+  receiptKey?: string;
+  receiptName?: string;
   status: "Pending" | "Approved" | "Rejected" | "Proses" | "Selesai";
   transferProof?: string;
+  transferProofKey?: string;
+  transferProofName?: string;
+  notes?: string;
+  rejectionReason?: string;
 }
 
 export interface MonthlyAttendanceRecord {
   no: number;
   name: string;
+  masterHff?: string;
   area: string;
   role: OperationalRole;
+  email?: string;
   days: Record<number, "1" | "OFF" | "C" | "SKD" | "i">;
   hk: number;
   drc: number;
@@ -109,31 +135,81 @@ export interface MonthlyAttendanceRecord {
   total: number;
 }
 
+export interface SkuItem {
+  id: string;
+  barcode: string;
+  itemName: string;
+  brand?: string;
+  active?: boolean;
+}
+
+export interface SkpSelectedSku {
+  skuId: string;
+  barcode: string;
+  itemName: string;
+}
+
+export type SkpProgramType = "Rafraksi" | "Promo Fund" | "Visibility" | "Rebate";
+
+export type SkpStatus =
+  | "Draft FC"
+  | "Pengajuan Toko Baru"
+  | "Menunggu TTD TS"
+  | "Sudah TTD"
+  | "Menunggu Verifikasi FC"
+  | "Program Jalan"
+  | "Program Tidak Jalan"
+  | "Ditolak FC";
+
 export interface SkpDocument {
   id: string;
   skpNumber: string;
   store: string;
   city: string;
   program: string;
+  programType: SkpProgramType;
+  taNumber?: string;
+  mechanism?: string;
+  periodStart: string;
+  periodEnd: string;
   budgetNumber: string;
   budgetAmount: number;
   ts: string;
+  tsCode?: string;
   salesman: string;
-  status: "Draft FC" | "Menunggu TTD TS" | "Sudah TTD" | "Program Jalan" | "Program Tidak Jalan";
+  salesmanCode?: string;
+  selectedSkus: SkpSelectedSku[];
+  status: SkpStatus;
   claimStatus: "Belum" | "Sudah";
   claimAmount?: number;
   notRunningReason?: string;
+  isAdditionalStore?: boolean;
+  tsSignature?: string;
+  tsSignedAt?: string;
+  signedProofKey?: string;
+  signedProofName?: string;
+  fcVerified?: boolean;
+  createdAt?: string;
 }
 
 export interface ProgramTrackerItem {
   id: string;
   store: string;
   owner: string;
+  ownerCode?: string;
+  ownerRole?: OperationalRole;
   city: string;
   program: string;
+  programType?: string;
+  period?: string;
+  budgetAmount?: number;
+  tsName?: string;
+  targetRoles?: OperationalRole[];
   status: "Jalan" | "Tidak Jalan";
+  verificationStatus?: "Menunggu Verifikasi" | "Terverifikasi" | "Revisi";
   claim: "Sudah" | "Belum" | "—";
   photos: string[];
+  photoKeys?: string[];
   notes: string;
   lastUpdated: string;
 }
@@ -141,6 +217,7 @@ export interface ProgramTrackerItem {
 export interface ViolationRecord {
   id: string;
   employee: string;
+  userCode?: string;
   role: OperationalRole;
   area: string;
   date: string;
@@ -148,6 +225,9 @@ export interface ViolationRecord {
   description: string;
   severity: "Ringan" | "Sedang" | "Berat";
   evidence?: string;
+  evidenceKey?: string;
+  evidenceName?: string;
+  recordedBy?: string;
 }
 
 export interface ManpowerMaster {
@@ -159,5 +239,59 @@ export interface ManpowerMaster {
   joinDate: string;
   phone: string;
   address: string;
+  email?: string;
+  offDay?: string;
   status: "Aktif" | "Nonaktif";
+}
+
+export interface HolidayItem {
+  id: string;
+  date: string;
+  name: string;
+  scope: "Nasional" | "Area";
+  areaCode?: string;
+}
+
+export interface CityTsMapping {
+  id: string;
+  city: string;
+  tsCode: string;
+  tsName: string;
+  areaGroup?: string;
+}
+
+export interface SellOutRecord {
+  id: string;
+  periodKey: string;
+  area: string;
+  storeName: string;
+  barcode: string;
+  skuId?: string;
+  itemName: string;
+  qty: number;
+  valueAmount: number;
+  uploadedBy: string;
+  sourceFile?: string;
+  createdAt: string;
+}
+
+export interface AppNotification {
+  id: string;
+  targetRole?: OperationalRole | "ALL";
+  targetUserCode?: string;
+  title: string;
+  body: string;
+  moduleKey: ModuleKey;
+  isRead: boolean;
+  createdAt: string;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  actorName: string;
+  actorRole: string;
+  action: string;
+  module: string;
+  detail: string;
+  createdAt: string;
 }

@@ -223,6 +223,7 @@ export default function App() {
             saveSession(updated);
           }}
           onOpenMenu={() => setSidebarOpen(true)}
+          onNavigate={navigateTo}
           onToast={setToast}
           onLogout={handleLogout}
         />
