@@ -1,6 +1,6 @@
 import type { AccountLevel, DemoAccount, ModuleKey, OperationalRole } from "../types";
 
-// Modul untuk User Lapangan (Hanya Operasional Mandiri)
+// Modul per Role Operasional (langsung per role, tanpa pemisahan admin/user per divisi)
 const userModules: Record<OperationalRole, ModuleKey[]> = {
   ALL: ["dashboard"],
   FC: [
@@ -22,11 +22,15 @@ const userModules: Record<OperationalRole, ModuleKey[]> = {
   KAM: ["dashboard", "skp", "programs", "sellout", "expenses", "reports"],
 };
 
-// Modul khusus Administrasi & Pengelolaan Akun
+// Modul khusus Administrator (full kendali akun, master data, & settings)
 const administrationModules: ModuleKey[] = ["users", "master-data", "settings"];
 
+export function isAdministrator(account: Pick<DemoAccount, "level">) {
+  return account.level === "master";
+}
+
 export function visibleModules(account: DemoAccount): ModuleKey[] {
-  // Master Administrator: Akses seluruh modul sistem
+  // Administrator: Akses penuh seluruh modul sistem termasuk Kelola Akun & Settings
   if (account.level === "master") {
     return [
       "dashboard",
@@ -42,25 +46,24 @@ export function visibleModules(account: DemoAccount): ModuleKey[] {
     ];
   }
 
-  // Admin Divisi: Modul operasional divisinya + Kelola Akun User & Master Data
-  if (account.level === "admin") {
-    return [...new Set([...userModules[account.role], "users", "master-data"])] as ModuleKey[];
-  }
-
-  // User Lapangan: Modul operasional tugas lapangan (FC lapangan juga mendapat akses master-data)
-  return userModules[account.role];
+  // Role Operasional langsung: FC, MD, MDPS, Salesman, TS, KAM
+  return userModules[account.role] || ["dashboard"];
 }
 
 export function canManageUsers(level: AccountLevel) {
-  return level === "master" || level === "admin";
+  return level === "master";
 }
 
 export function canReviewOperational(account: DemoAccount) {
-  return account.level === "master" || account.level === "admin" || account.role === "FC";
+  return account.level === "master" || account.role === "FC";
+}
+
+export function roleBadgeLabel(account: Pick<DemoAccount, "level" | "role">) {
+  if (account.level === "master") return "ADMINISTRATOR";
+  return account.role;
 }
 
 export function scopeLabel(account: DemoAccount) {
-  if (account.level === "master") return "Seluruh divisi & area (Nasional)";
-  if (account.level === "admin") return `${account.division} • ${account.area}`;
-  return `${account.role} Lapangan • ${account.area}`;
+  if (account.level === "master") return "Administrator • Akses Penuh Nasional";
+  return `${account.role} • ${account.area}`;
 }

@@ -1,4 +1,4 @@
-import { Check, Clock, Save, ShieldCheck } from "lucide-react";
+import { Check, Clock, Save, ShieldCheck, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import {
   DEFAULT_ATTENDANCE_SETTINGS,
@@ -7,11 +7,12 @@ import {
 } from "../../lib/attendanceService";
 import { saveAttendanceSettings } from "../../lib/masterDataService";
 import { getAuditLogs } from "../../lib/notificationService";
+import { resetAllOperationalData } from "../../lib/resetDataService";
 import type { AuditLogEntry, DemoAccount } from "../../types";
 
 const PERMISSION_MATRIX = [
-  { role: "Master Admin", absensi: "Penuh", cuti: "Approve Semua", skp: "Penuh", expenses: "Approve & Cair", users: "Buat Admin & User" },
-  { role: "FC", absensi: "Check-in & Monitor", cuti: "Approve MD/MDPS & Cuti Sendiri", skp: "Generate, Review, Verifikasi", expenses: "Parkir+ATK & Approve/TF", users: "Admin Divisi" },
+  { role: "Administrator", absensi: "Penuh", cuti: "Approve Semua", skp: "Penuh", expenses: "Approve & Cair", users: "Kelola Semua Akun & Settings" },
+  { role: "FC", absensi: "Check-in & Monitor", cuti: "Approve MD/MDPS & Cuti Sendiri", skp: "Generate, Review, Verifikasi", expenses: "Parkir+ATK & Approve/TF", users: "—" },
   { role: "MD", absensi: "Check-in Selfie+GPS", cuti: "Ajukan (via FC → HO)", skp: "—", expenses: "ATK Saja", users: "—" },
   { role: "MDPS", absensi: "Check-in Selfie+GPS", cuti: "Ajukan (via FC → HO)", skp: "—", expenses: "Parkir + ATK", users: "—" },
   { role: "Salesman", absensi: "Check-in Selfie+GPS", cuti: "Ajukan (Bypass FC → HO)", skp: "Lapor Jalan/Tidak, Klaim, Tambah Toko", expenses: "ATK Saja", users: "—" },
@@ -28,6 +29,7 @@ export function SettingsModule({
 }) {
   const [settings, setSettings] = useState<AttendanceSettings>(DEFAULT_ATTENDANCE_SETTINGS);
   const [logs, setLogs] = useState<AuditLogEntry[]>([]);
+  const [resetting, setResetting] = useState(false);
 
   const loadData = useCallback(async () => {
     const s = await fetchAttendanceSettings();
@@ -48,6 +50,25 @@ export function SettingsModule({
     onToast("Parameter jam masuk & toleransi absensi berhasil diperbarui!");
   };
 
+  const handleResetAllData = async () => {
+    const ok = window.confirm(
+      "Yakin ingin menghapus SEMUA data operasional (Absensi, Cuti/Izin, SKP, Program Tracker, Sell Out, Expenses, Pelanggaran, Holiday, Notifikasi, Audit Log) di Supabase & browser? Akun login & Master SKU tetap aman."
+    );
+    if (!ok) return;
+    setResetting(true);
+    try {
+      const res = await resetAllOperationalData();
+      setLogs([]);
+      if (res.success) {
+        onToast("Semua data operasional berhasil dikosongkan! Sistem siap dicoba dari awal.");
+      } else {
+        onToast(`Reset selesai dengan catatan: ${res.errors.join(", ")}`);
+      }
+    } finally {
+      setResetting(false);
+    }
+  };
+
   return (
     <div className="module-container">
       <div className="module-header-row">
@@ -58,6 +79,15 @@ export function SettingsModule({
             Konfigurasi threshold status kehadiran (Great/Safe/Alert/Warning), matriks hak akses role, dan log aktivitas sistem.
           </p>
         </div>
+
+        <button
+          type="button"
+          className="btn-primary-action danger"
+          disabled={resetting}
+          onClick={() => void handleResetAllData()}
+        >
+          <Trash2 size={15} /> {resetting ? "Menghapus Data..." : "Hapus Semua Data Operasional"}
+        </button>
       </div>
 
       <div className="dashboard-bottom-dual-grid">
@@ -139,6 +169,7 @@ export function SettingsModule({
                   <th>Cuti & Izin</th>
                   <th>SKP</th>
                   <th>Expenses</th>
+                  <th>Kelola Akun</th>
                 </tr>
               </thead>
               <tbody>
@@ -149,6 +180,7 @@ export function SettingsModule({
                     <td>{row.cuti}</td>
                     <td>{row.skp}</td>
                     <td>{row.expenses}</td>
+                    <td>{row.users}</td>
                   </tr>
                 ))}
               </tbody>
@@ -175,22 +207,30 @@ export function SettingsModule({
               </tr>
             </thead>
             <tbody>
-              {logs.slice(0, 30).map((log) => (
-                <tr key={log.id}>
-                  <td className="muted-text" style={{ fontSize: 12 }}>
-                    {new Date(log.createdAt).toLocaleString("id-ID")}
+              {logs.length === 0 ? (
+                <tr>
+                  <td colSpan={6} style={{ textAlign: "center", padding: 24 }} className="muted-text">
+                    Belum ada catatan aktivitas di audit trail.
                   </td>
-                  <td><strong>{log.actorName}</strong></td>
-                  <td>{log.actorRole}</td>
-                  <td>{log.module}</td>
-                  <td>
-                    <span className="leave-type-chip">
-                      <Check size={11} /> {log.action}
-                    </span>
-                  </td>
-                  <td>{log.detail}</td>
                 </tr>
-              ))}
+              ) : (
+                logs.slice(0, 30).map((log) => (
+                  <tr key={log.id}>
+                    <td className="muted-text" style={{ fontSize: 12 }}>
+                      {new Date(log.createdAt).toLocaleString("id-ID")}
+                    </td>
+                    <td><strong>{log.actorName}</strong></td>
+                    <td>{log.actorRole}</td>
+                    <td>{log.module}</td>
+                    <td>
+                      <span className="leave-type-chip">
+                        <Check size={11} /> {log.action}
+                      </span>
+                    </td>
+                    <td>{log.detail}</td>
+                  </tr>
+                ))
+              )}
             </tbody>
           </table>
         </div>

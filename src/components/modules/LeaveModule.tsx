@@ -43,11 +43,12 @@ export function LeaveModule({
   const [modalOpen, setModalOpen] = useState(false);
 
   // Create form state
+  const todayIso = new Date().toISOString().split("T")[0];
   const [leaveType, setLeaveType] = useState<LeaveType>("annual_leave");
-  const [startDate, setStartDate] = useState("2026-10-18");
-  const [endDate, setEndDate] = useState("2026-10-18");
-  const [swapOriginalDate, setSwapOriginalDate] = useState("2026-10-18");
-  const [swapTargetDate, setSwapTargetDate] = useState("2026-10-21");
+  const [startDate, setStartDate] = useState(todayIso);
+  const [endDate, setEndDate] = useState(todayIso);
+  const [swapOriginalDate, setSwapOriginalDate] = useState(todayIso);
+  const [swapTargetDate, setSwapTargetDate] = useState(todayIso);
   const [days, setDays] = useState(1);
   const [reason, setReason] = useState("");
   const [fcSignature, setFcSignature] = useState(`TTD_DIGITAL_${account.name}`);
@@ -354,7 +355,14 @@ export function LeaveModule({
               </tr>
             </thead>
             <tbody>
-              {visibleRequests.map((r) => (
+              {visibleRequests.length === 0 ? (
+                <tr>
+                  <td colSpan={8} style={{ textAlign: "center", padding: 28 }} className="muted-text">
+                    Belum ada pengajuan cuti atau izin. Klik <strong>"Ajukan Cuti / Izin Baru"</strong> untuk memulai.
+                  </td>
+                </tr>
+              ) : (
+                visibleRequests.map((r) => (
                 <tr key={r.id}>
                   <td>
                     <strong>{r.id}</strong>
@@ -460,7 +468,8 @@ export function LeaveModule({
                     </div>
                   </td>
                 </tr>
-              ))}
+              ))
+              )}
             </tbody>
           </table>
         </div>

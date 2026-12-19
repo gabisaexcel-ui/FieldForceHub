@@ -1,4 +1,3 @@
-import { initialProgramTracker } from "../data/mockData";
 import { resolveTsForCity } from "./masterDataService";
 import { logAudit, pushNotification } from "./notificationService";
 import { isSupabaseConfigured, supabase } from "./supabase";
@@ -17,7 +16,7 @@ export async function fetchProgramItems(): Promise<ProgramTrackerItem[]> {
         .from("program_tracker_submissions")
         .select("*")
         .order("created_at", { ascending: false });
-      if (!error && data && data.length > 0) {
+      if (!error && data) {
         const mapped: ProgramTrackerItem[] = data.map((d: any) => ({
           id: d.id,
           store: d.store_name,
@@ -40,8 +39,8 @@ export async function fetchProgramItems(): Promise<ProgramTrackerItem[]> {
         localStorage.setItem(PROGRAM_STORAGE_KEY, JSON.stringify(mapped));
         return mapped;
       }
-    } catch {
-      // fallback
+    } catch (err) {
+      console.warn("fetchProgramItems error:", err);
     }
   }
   try {
@@ -50,8 +49,7 @@ export async function fetchProgramItems(): Promise<ProgramTrackerItem[]> {
   } catch {
     // ignore
   }
-  localStorage.setItem(PROGRAM_STORAGE_KEY, JSON.stringify(initialProgramTracker));
-  return initialProgramTracker;
+  return [];
 }
 
 export interface CreateProgramSubmissionPayload {
@@ -81,8 +79,32 @@ export async function submitProgramDocumentation(
 
   const current = await fetchProgramItems();
   const tsInfo = resolveTsForCity(payload.city);
+  let persistedId = `PRG-${Date.now().toString().slice(-4)}`;
+  if (isSupabaseConfigured && supabase) {
+    const { data: inserted, error: insertErr } = await supabase
+      .from("program_tracker_submissions")
+      .insert({
+        store_name: payload.store.trim(),
+        city: payload.city.trim(),
+        program_type: payload.program.trim(),
+        owner_code: account.code || account.username || null,
+        owner_name: account.name,
+        owner_role: account.role === "ALL" ? "FC" : account.role,
+        notes: payload.notes.trim(),
+        photo_paths: payload.photoKeys.length ? payload.photoKeys : payload.photos,
+        status: "Menunggu Verifikasi",
+      })
+      .select("id")
+      .single();
+    if (insertErr) {
+      console.warn("program_tracker_submissions insert error:", insertErr.message);
+    } else if (inserted?.id) {
+      persistedId = inserted.id;
+    }
+  }
+
   const newItem: ProgramTrackerItem = {
-    id: `PRG-${Date.now().toString().slice(-4)}`,
+    id: persistedId,
     store: payload.store.trim(),
     owner: account.name,
     ownerCode: account.code || account.username,
@@ -90,7 +112,7 @@ export async function submitProgramDocumentation(
     city: payload.city.trim(),
     program: payload.program.trim(),
     programType: payload.programType,
-    period: payload.period || "Sep 2026",
+    period: payload.period || new Date().toLocaleDateString("id-ID", { month: "short", year: "numeric" }),
     budgetAmount: payload.budgetAmount,
     tsName: tsInfo.tsName,
     targetRoles: payload.targetRoles || ["MD", "MDPS", "Salesman"],
@@ -105,23 +127,6 @@ export async function submitProgramDocumentation(
 
   const next = [newItem, ...current];
   localStorage.setItem(PROGRAM_STORAGE_KEY, JSON.stringify(next));
-
-  if (isSupabaseConfigured && supabase) {
-    void supabase
-      .from("program_tracker_submissions")
-      .insert({
-        store_name: newItem.store,
-        city: newItem.city,
-        program_type: newItem.program,
-        owner_code: newItem.ownerCode || null,
-        owner_name: newItem.owner,
-        owner_role: newItem.ownerRole || "MD",
-        notes: newItem.notes,
-        photo_paths: newItem.photoKeys || newItem.photos,
-        status: "Menunggu Verifikasi",
-      })
-      .then(() => undefined, () => undefined);
-  }
 
   pushNotification({
     targetRole: "FC",

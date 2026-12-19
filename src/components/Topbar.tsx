@@ -1,5 +1,6 @@
 import { Bell, CheckCheck, ChevronDown, LogOut, Menu, Search, UserPen, Wifi } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { roleBadgeLabel } from "../lib/access";
 import {
   getNotificationsForAccount,
   markAllNotificationsRead,
@@ -73,7 +74,7 @@ export function Topbar({
             <span className="mobile-brand-dot" />
             <strong>CORP NAME</strong>
           </div>
-          <small>{account.role} • {account.area || account.division}</small>
+          <small>{roleBadgeLabel(account)} • {account.area || account.division}</small>
         </div>
 
         {/* Modern pill search bar matching mockup */}
@@ -97,12 +98,12 @@ export function Topbar({
             <span>Live Sync</span>
           </div>
 
-          {/* Division and Access Level Chip */}
+          {/* Role Chip */}
           <div
             className={`badge-level-chip ${account.level}`}
             style={{ padding: "5px 10px", fontSize: "11px", fontWeight: 700 }}
           >
-            {account.role} • {account.level.toUpperCase()}
+            {roleBadgeLabel(account)}
           </div>
 
           {/* Rounded Notification Button with Live Popover */}
@@ -170,7 +171,7 @@ export function Topbar({
               </div>
               <div className="profile-info-text">
                 <strong>{account.name}</strong>
-                <small>{account.role} • {account.area}</small>
+                <small>{roleBadgeLabel(account)} • {account.area}</small>
               </div>
               <ChevronDown size={14} className="profile-chevron" />
             </button>
@@ -188,10 +189,10 @@ export function Topbar({
                         {account.name}
                       </strong>
                       <div style={{ fontSize: "11px", color: "var(--color-muted)", marginTop: "2px" }}>
-                        {account.position || `${account.role} Lapangan`}
+                        {account.position || roleBadgeLabel(account)}
                       </div>
                       <div style={{ fontSize: "10.5px", color: "var(--color-primary-link)", marginTop: "2px", fontWeight: 600 }}>
-                        {account.role} • {account.level.toUpperCase()}
+                        {roleBadgeLabel(account)}
                       </div>
                     </div>
                   </div>

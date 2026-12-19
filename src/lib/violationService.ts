@@ -1,4 +1,3 @@
-import { initialViolations } from "../data/mockData";
 import { logAudit, pushNotification } from "./notificationService";
 import { isSupabaseConfigured, supabase } from "./supabase";
 import type { DemoAccount, OperationalRole, ViolationRecord } from "../types";
@@ -16,7 +15,7 @@ export async function fetchViolations(): Promise<ViolationRecord[]> {
         .from("violations")
         .select("*")
         .order("created_at", { ascending: false });
-      if (!error && data && data.length > 0) {
+      if (!error && data) {
         const mapped: ViolationRecord[] = data.map((d: any) => ({
           id: d.id,
           employee: d.employee_name || d.user_code || "Manpower",
@@ -34,8 +33,8 @@ export async function fetchViolations(): Promise<ViolationRecord[]> {
         localStorage.setItem(VIOLATION_STORAGE_KEY, JSON.stringify(mapped));
         return mapped;
       }
-    } catch {
-      // fallback
+    } catch (err) {
+      console.warn("fetchViolations error:", err);
     }
   }
   try {
@@ -44,8 +43,7 @@ export async function fetchViolations(): Promise<ViolationRecord[]> {
   } catch {
     // ignore
   }
-  localStorage.setItem(VIOLATION_STORAGE_KEY, JSON.stringify(initialViolations));
-  return initialViolations;
+  return [];
 }
 
 function mapDbCat(cat: string): ViolationRecord["category"] {
@@ -84,8 +82,34 @@ export async function createViolation(
     ? payload.date.split("-").reverse().join("/")
     : payload.date;
 
+  let persistedId = `VIO-${String(current.length + 1).padStart(3, "0")}`;
+  if (isSupabaseConfigured && supabase) {
+    const { data: inserted, error: insertErr } = await supabase
+      .from("violations")
+      .insert({
+        user_code: payload.userCode || null,
+        employee_name: payload.employee,
+        user_role: payload.role,
+        violation_date: payload.date,
+        category: toDbCat(payload.category),
+        severity: payload.severity,
+        description: payload.description.trim(),
+        evidence_path: payload.evidenceKey || null,
+        recorded_by_name: actor.name,
+        area_code: payload.area,
+        division_code: payload.role,
+      })
+      .select("id")
+      .single();
+    if (insertErr) {
+      console.warn("violations insert error:", insertErr.message);
+    } else if (inserted?.id) {
+      persistedId = inserted.id;
+    }
+  }
+
   const entry: ViolationRecord = {
-    id: `VIO-${String(current.length + 1).padStart(3, "0")}`,
+    id: persistedId,
     employee: payload.employee,
     userCode: payload.userCode,
     role: payload.role,
@@ -102,25 +126,6 @@ export async function createViolation(
 
   const next = [entry, ...current];
   localStorage.setItem(VIOLATION_STORAGE_KEY, JSON.stringify(next));
-
-  if (isSupabaseConfigured && supabase) {
-    void supabase
-      .from("violations")
-      .insert({
-        user_code: payload.userCode || null,
-        employee_name: payload.employee,
-        user_role: payload.role,
-        violation_date: payload.date,
-        category: toDbCat(payload.category),
-        severity: payload.severity,
-        description: entry.description,
-        evidence_path: payload.evidenceKey || null,
-        recorded_by_name: actor.name,
-        area_code: payload.area,
-        division_code: payload.role,
-      })
-      .then(() => undefined, () => undefined);
-  }
 
   pushNotification({
     targetRole: payload.role,

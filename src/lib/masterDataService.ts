@@ -1,6 +1,5 @@
 import {
   INITIAL_CITY_TS_MAPPINGS,
-  INITIAL_HOLIDAYS,
   INITIAL_MASTER_SKUS,
 } from "../data/masterSkuData";
 import { logAudit } from "./notificationService";
@@ -115,7 +114,7 @@ export async function fetchHolidays(): Promise<HolidayItem[]> {
         .from("holidays")
         .select("*")
         .order("holiday_date", { ascending: true });
-      if (!error && data && data.length > 0) {
+      if (!error && data) {
         const mapped: HolidayItem[] = data.map((d: any) => ({
           id: d.id,
           date: d.holiday_date,
@@ -126,8 +125,8 @@ export async function fetchHolidays(): Promise<HolidayItem[]> {
         localStorage.setItem(HOLIDAY_STORAGE_KEY, JSON.stringify(mapped));
         return mapped;
       }
-    } catch {
-      // fallback
+    } catch (err) {
+      console.warn("fetchHolidays error:", err);
     }
   }
   try {
@@ -136,8 +135,7 @@ export async function fetchHolidays(): Promise<HolidayItem[]> {
   } catch {
     // ignore
   }
-  localStorage.setItem(HOLIDAY_STORAGE_KEY, JSON.stringify(INITIAL_HOLIDAYS));
-  return INITIAL_HOLIDAYS;
+  return [];
 }
 
 export async function saveHoliday(
@@ -145,26 +143,35 @@ export async function saveHoliday(
   actorName = "Admin"
 ): Promise<HolidayItem[]> {
   const current = await fetchHolidays();
+  let persistedId = holiday.id || `HOL-${Date.now()}`;
+
+  if (isSupabaseConfigured && supabase) {
+    const { data: inserted, error: insertErr } = await supabase
+      .from("holidays")
+      .insert({
+        holiday_date: holiday.date,
+        name: holiday.name,
+        scope: holiday.scope,
+        area_code: holiday.areaCode || null,
+      })
+      .select("id")
+      .single();
+    if (insertErr) {
+      console.warn("holidays insert error:", insertErr.message);
+    } else if (inserted?.id) {
+      persistedId = inserted.id;
+    }
+  }
+
   const item: HolidayItem = {
     ...holiday,
-    id: holiday.id || `HOL-${Date.now()}`,
+    id: persistedId,
   };
   const next = [...current.filter((h) => h.id !== item.id), item].sort((a, b) =>
     a.date.localeCompare(b.date)
   );
   localStorage.setItem(HOLIDAY_STORAGE_KEY, JSON.stringify(next));
 
-  if (isSupabaseConfigured && supabase) {
-    void supabase
-      .from("holidays")
-      .insert({
-        holiday_date: item.date,
-        name: item.name,
-        scope: item.scope,
-        area_code: item.areaCode || null,
-      })
-      .then(() => undefined, () => undefined);
-  }
   logAudit({
     actorName,
     actorRole: "MASTER/FC",
@@ -314,37 +321,6 @@ export async function deleteCityTsMapping(id: string): Promise<CityTsMapping[]> 
 // =========================================================================
 // 4. DATA SELL OUT COMPILATION
 // =========================================================================
-const INITIAL_SELLOUT: SellOutRecord[] = [
-  {
-    id: "SO-001",
-    periodKey: "2026-09",
-    area: "Surabaya",
-    storeName: "Apotek Sehat Surabaya",
-    barcode: "8993478101039",
-    skuId: "SKU-001",
-    itemName: "ACTIFED SYRUP 60ML",
-    qty: 120,
-    valueAmount: 7800000,
-    uploadedBy: "Siti Firdaus",
-    sourceFile: "sellout_sby_sep26.xlsx",
-    createdAt: "2026-09-28",
-  },
-  {
-    id: "SO-002",
-    periodKey: "2026-09",
-    area: "Denpasar",
-    storeName: "Toko Denpasar Farma",
-    barcode: "8991991161332",
-    skuId: "SKU-038",
-    itemName: "SENSODYNE TP FRESH MINT 100G",
-    qty: 240,
-    valueAmount: 9120000,
-    uploadedBy: "Ni Putu Yuni Sartika S.Pd",
-    sourceFile: "sellout_dps_sep26.xlsx",
-    createdAt: "2026-09-28",
-  },
-];
-
 export async function fetchSellOutRecords(): Promise<SellOutRecord[]> {
   if (isSupabaseConfigured && supabase) {
     try {
@@ -352,7 +328,7 @@ export async function fetchSellOutRecords(): Promise<SellOutRecord[]> {
         .from("sellout_records")
         .select("*")
         .order("created_at", { ascending: false });
-      if (!error && data && data.length > 0) {
+      if (!error && data) {
         const mapped: SellOutRecord[] = data.map((d: any) => ({
           id: d.id,
           periodKey: d.period_key,
@@ -370,8 +346,8 @@ export async function fetchSellOutRecords(): Promise<SellOutRecord[]> {
         localStorage.setItem(SELLOUT_STORAGE_KEY, JSON.stringify(mapped));
         return mapped;
       }
-    } catch {
-      // fallback
+    } catch (err) {
+      console.warn("fetchSellOutRecords error:", err);
     }
   }
   try {
@@ -380,8 +356,7 @@ export async function fetchSellOutRecords(): Promise<SellOutRecord[]> {
   } catch {
     // ignore
   }
-  localStorage.setItem(SELLOUT_STORAGE_KEY, JSON.stringify(INITIAL_SELLOUT));
-  return INITIAL_SELLOUT;
+  return [];
 }
 
 export async function addSellOutRecordsBatch(

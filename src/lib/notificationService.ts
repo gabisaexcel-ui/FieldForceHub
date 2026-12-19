@@ -4,36 +4,6 @@ import type { AppNotification, AuditLogEntry, DemoAccount, ModuleKey, Operationa
 const NOTIF_STORAGE_KEY = "fieldforce:notifications";
 const AUDIT_STORAGE_KEY = "fieldforce:audit_logs";
 
-const INITIAL_NOTIFICATIONS: AppNotification[] = [
-  {
-    id: "NTF-1",
-    targetRole: "FC",
-    title: "Approval Cuti Menunggu Review",
-    body: "Muhamad Faizal Kako Djata (MD) mengajukan cuti tahunan 2 hari.",
-    moduleKey: "leave",
-    isRead: false,
-    createdAt: new Date().toISOString(),
-  },
-  {
-    id: "NTF-2",
-    targetRole: "TS",
-    title: "SKP Menunggu Tanda Tangan TS",
-    body: "SKP raf-09-2026-EJBN-0939 (Apotek Sehat Surabaya) siap ditandatangani.",
-    moduleKey: "skp",
-    isRead: false,
-    createdAt: new Date().toISOString(),
-  },
-  {
-    id: "NTF-3",
-    targetRole: "ALL",
-    title: "Report Expenses GFF Blesscom",
-    body: "Plafon Cash Advance September 2026: Rp 2.000.000 (Terpakai Rp 730.500).",
-    moduleKey: "expenses",
-    isRead: false,
-    createdAt: new Date().toISOString(),
-  },
-];
-
 function readLocalNotifications(): AppNotification[] {
   try {
     const raw = localStorage.getItem(NOTIF_STORAGE_KEY);
@@ -41,8 +11,7 @@ function readLocalNotifications(): AppNotification[] {
   } catch {
     // ignore
   }
-  localStorage.setItem(NOTIF_STORAGE_KEY, JSON.stringify(INITIAL_NOTIFICATIONS));
-  return INITIAL_NOTIFICATIONS;
+  return [];
 }
 
 function saveLocalNotifications(list: AppNotification[]) {
@@ -157,15 +126,5 @@ export function getAuditLogs(): AuditLogEntry[] {
   } catch {
     // ignore
   }
-  return [
-    {
-      id: "AUD-INIT-1",
-      actorName: "Sistem FieldForce",
-      actorRole: "SYSTEM",
-      action: "INIT_DATA",
-      module: "Master Data",
-      detail: "59 Master SKU, Mapping Kota→TS, dan Data Master Manpower termuat.",
-      createdAt: new Date().toISOString(),
-    },
-  ];
+  return [];
 }

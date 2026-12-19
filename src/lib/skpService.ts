@@ -1,4 +1,3 @@
-import { initialSkpDocuments } from "../data/mockData";
 import { resolveTsForCity } from "./masterDataService";
 import { logAudit, pushNotification } from "./notificationService";
 import { isSupabaseConfigured, supabase } from "./supabase";
@@ -23,7 +22,7 @@ export async function fetchSkpDocuments(): Promise<SkpDocument[]> {
         .from("skp_documents")
         .select("*")
         .order("created_at", { ascending: false });
-      if (!error && data && data.length > 0) {
+      if (!error && data) {
         const mapped: SkpDocument[] = data.map((d: any) => ({
           id: d.id,
           skpNumber: d.skp_number,
@@ -33,13 +32,13 @@ export async function fetchSkpDocuments(): Promise<SkpDocument[]> {
           programType: inferProgramType(d.program_type),
           taNumber: d.ta_number || undefined,
           mechanism: d.mechanism || undefined,
-          periodStart: d.period_start || "2026-09-01",
-          periodEnd: d.period_end || "2026-09-30",
+          periodStart: d.period_start || new Date().toISOString().split("T")[0],
+          periodEnd: d.period_end || new Date().toISOString().split("T")[0],
           budgetNumber: d.budget_number || "-",
           budgetAmount: Number(d.budget_amount || 0),
           ts: d.ts_name || "TS Surabaya & Sekitar (TS1)",
           tsCode: d.ts_code || "TS1",
-          salesman: d.salesman_name || "Mochamad Hanif Aziz",
+          salesman: d.salesman_name || "Salesman",
           salesmanCode: d.salesman_code || undefined,
           selectedSkus: Array.isArray(d.selected_skus) ? d.selected_skus : [],
           status: (d.status as SkpStatus) || "Draft FC",
@@ -56,8 +55,8 @@ export async function fetchSkpDocuments(): Promise<SkpDocument[]> {
         localStorage.setItem(SKP_STORAGE_KEY, JSON.stringify(mapped));
         return mapped;
       }
-    } catch {
-      // fallback
+    } catch (err) {
+      console.warn("fetchSkpDocuments error:", err);
     }
   }
   try {
@@ -66,8 +65,7 @@ export async function fetchSkpDocuments(): Promise<SkpDocument[]> {
   } catch {
     // ignore
   }
-  localStorage.setItem(SKP_STORAGE_KEY, JSON.stringify(initialSkpDocuments));
-  return initialSkpDocuments;
+  return [];
 }
 
 function inferProgramType(val?: string): SkpProgramType {
@@ -81,7 +79,7 @@ function inferProgramType(val?: string): SkpProgramType {
 export function generateSkpNumber(
   programType: SkpProgramType,
   existingList: SkpDocument[],
-  periodStart = "2026-09-01"
+  periodStart = new Date().toISOString().split("T")[0]
 ): string {
   const prefixMap: Record<SkpProgramType, string> = {
     Rafraksi: "raf",
@@ -90,10 +88,16 @@ export function generateSkpNumber(
     Rebate: "reb",
   };
   const parts = periodStart.split("-");
-  const year = parts[0] || "2026";
-  const month = parts[1] || "09";
-  const seq = String(existingList.length + 940).padStart(4, "0");
-  return `${prefixMap[programType]}-${month}-${year}-EJBN-${seq}`;
+  const year = parts[0] || String(new Date().getFullYear());
+  const month = parts[1] || String(new Date().getMonth() + 1).padStart(2, "0");
+  const existingSet = new Set(existingList.map((d) => d.skpNumber));
+  let n = existingList.length + 1;
+  let candidate = `${prefixMap[programType]}-${month}-${year}-EJBN-${String(n).padStart(4, "0")}`;
+  while (existingSet.has(candidate)) {
+    n += 1;
+    candidate = `${prefixMap[programType]}-${month}-${year}-EJBN-${String(n).padStart(4, "0")}`;
+  }
+  return candidate;
 }
 
 export interface CreateSkpRowInput {

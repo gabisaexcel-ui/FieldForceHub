@@ -1,7 +1,7 @@
 import { Download, Eye, FileSpreadsheet, ShieldAlert, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { rawManpowerMaster } from "../../data/mockData";
 import { canReviewOperational } from "../../lib/access";
+import { fetchAllAccounts } from "../../lib/authService";
 import { exportViolationsExcel, exportViolationsPdf } from "../../lib/exportService";
 import {
   fileToDataUrl,
@@ -22,9 +22,10 @@ export function ViolationsModule({
 }) {
   const canInput = canReviewOperational(account);
   const [violations, setViolations] = useState<ViolationRecord[]>([]);
+  const [accounts, setAccounts] = useState<DemoAccount[]>([]);
   const [modalOpen, setModalOpen] = useState(false);
 
-  const [selectedUserCode, setSelectedUserCode] = useState(rawManpowerMaster[1]?.userCode || "GSKMD236");
+  const [selectedUserCode, setSelectedUserCode] = useState("");
   const [date, setDate] = useState(new Date().toISOString().split("T")[0]);
   const [category, setCategory] = useState<ViolationRecord["category"]>("Absensi");
   const [severity, setSeverity] = useState<ViolationRecord["severity"]>("Sedang");
@@ -34,8 +35,12 @@ export function ViolationsModule({
   const [previewEvidence, setPreviewEvidence] = useState<{ title: string; url: string; name: string } | null>(null);
 
   const loadData = useCallback(async () => {
-    const list = await fetchViolations();
+    const [list, accs] = await Promise.all([fetchViolations(), fetchAllAccounts()]);
     setViolations(list);
+    setAccounts(accs);
+    if (accs.length > 0) {
+      setSelectedUserCode((prev) => prev || accs[0].code || accs[0].username || accs[0].id);
+    }
   }, []);
 
   useEffect(() => {
@@ -66,10 +71,10 @@ export function ViolationsModule({
 
   const handleAddViolation = async (e: React.FormEvent) => {
     e.preventDefault();
-    const person = rawManpowerMaster.find((m) => m.userCode === selectedUserCode);
+    const person = accounts.find((m) => (m.code || m.username || m.id) === selectedUserCode);
     const next = await createViolation(account, {
-      employee: person?.fullName || selectedUserCode,
-      userCode: person?.userCode || selectedUserCode,
+      employee: person?.name || selectedUserCode,
+      userCode: person?.code || person?.username || selectedUserCode,
       role: (person?.role as OperationalRole) || "MD",
       area: person?.area || "Surabaya",
       date,
@@ -250,11 +255,14 @@ export function ViolationsModule({
                   value={selectedUserCode}
                   onChange={(e) => setSelectedUserCode(e.target.value)}
                 >
-                  {rawManpowerMaster.map((m) => (
-                    <option key={m.userCode} value={m.userCode}>
-                      {m.fullName} ({m.role} • {m.area})
-                    </option>
-                  ))}
+                  {accounts.map((m) => {
+                    const code = m.code || m.username || m.id;
+                    return (
+                      <option key={code} value={code}>
+                        {m.name} ({m.role} • {m.area})
+                      </option>
+                    );
+                  })}
                 </select>
               </div>
 

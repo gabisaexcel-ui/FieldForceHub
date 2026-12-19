@@ -31,7 +31,9 @@ export function ProgramsModule({
   const [city, setCity] = useState(account.area || "Surabaya");
   const [program, setProgram] = useState("Visibility Display Gondola");
   const [programType, setProgramType] = useState("Visibility");
-  const [period, setPeriod] = useState("Okt 2026");
+  const [period, setPeriod] = useState(() =>
+    new Date().toLocaleDateString("id-ID", { month: "short", year: "numeric" })
+  );
   const [budgetAmount, setBudgetAmount] = useState(5000000);
   const [targetRoles, setTargetRoles] = useState<OperationalRole[]>(["MD", "MDPS", "Salesman"]);
   const [notes, setNotes] = useState("");
@@ -150,8 +152,16 @@ export function ProgramsModule({
         </div>
       </div>
 
-      <div className="program-cards-grid">
-        {items.map((item) => (
+      {items.length === 0 ? (
+        <article className="panel" style={{ textAlign: "center", padding: "36px 20px" }}>
+          <Camera size={28} className="text-muted" style={{ margin: "0 auto 10px" }} />
+          <p className="muted-text" style={{ margin: 0 }}>
+            Belum ada dokumentasi foto program. Klik <strong>"Upload Foto Dokumentasi"</strong> untuk menambahkan dokumentasi toko pertama.
+          </p>
+        </article>
+      ) : (
+        <div className="program-cards-grid">
+          {items.map((item) => (
           <article className="panel program-store-card" key={item.id}>
             <div className="store-card-head">
               <div>
@@ -215,7 +225,8 @@ export function ProgramsModule({
             </div>
           </article>
         ))}
-      </div>
+        </div>
+      )}
 
       {/* Modal Upload Dokumentasi Foto */}
       {modalOpen && (

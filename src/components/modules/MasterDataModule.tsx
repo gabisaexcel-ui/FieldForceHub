@@ -32,7 +32,7 @@ export function MasterDataModule({
   const [skuName, setSkuName] = useState("");
 
   // Add Holiday Form
-  const [holDate, setHolDate] = useState("2026-10-28");
+  const [holDate, setHolDate] = useState(() => new Date().toISOString().split("T")[0]);
   const [holName, setHolName] = useState("");
   const [holScope, setHolScope] = useState<"Nasional" | "Area">("Nasional");
   const [holArea, setHolArea] = useState("Surabaya");
@@ -277,25 +277,33 @@ export function MasterDataModule({
                   </tr>
                 </thead>
                 <tbody>
-                  {holidays.map((h) => (
-                    <tr key={h.id}>
-                      <td><strong>{h.date}</strong></td>
-                      <td>{h.name}</td>
-                      <td>{h.scope}{h.areaCode ? ` (${h.areaCode})` : ""}</td>
-                      <td>
-                        <button
-                          className="btn-table-action danger"
-                          onClick={async () => {
-                            const next = await deleteHoliday(h.id, account.name);
-                            setHolidays(next);
-                            onToast("Hari libur dihapus.");
-                          }}
-                        >
-                          <Trash2 size={12} />
-                        </button>
+                  {holidays.length === 0 ? (
+                    <tr>
+                      <td colSpan={4} style={{ textAlign: "center", padding: 24 }} className="muted-text">
+                        Belum ada hari libur tersimpan. Tambahkan lewat form di samping.
                       </td>
                     </tr>
-                  ))}
+                  ) : (
+                    holidays.map((h) => (
+                      <tr key={h.id}>
+                        <td><strong>{h.date}</strong></td>
+                        <td>{h.name}</td>
+                        <td>{h.scope}{h.areaCode ? ` (${h.areaCode})` : ""}</td>
+                        <td>
+                          <button
+                            className="btn-table-action danger"
+                            onClick={async () => {
+                              const next = await deleteHoliday(h.id, account.name);
+                              setHolidays(next);
+                              onToast("Hari libur dihapus.");
+                            }}
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        </td>
+                      </tr>
+                    ))
+                  )}
                 </tbody>
               </table>
             </div>

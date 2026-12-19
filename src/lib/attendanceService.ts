@@ -245,6 +245,67 @@ function getLocalAttendanceRecords(workDate: string): LiveAttendanceItem[] {
 }
 
 /**
+ * READ (R) - Mengambil seluruh data presensi untuk satu bulan (YYYY-MM) dari Supabase
+ */
+export async function fetchMonthlyAttendance(yearMonth: string): Promise<LiveAttendanceItem[]> {
+  const [yearStr, monthStr] = yearMonth.split("-");
+  const year = Number(yearStr) || new Date().getFullYear();
+  const month = Number(monthStr) || new Date().getMonth() + 1;
+  const lastDay = new Date(year, month, 0).getDate();
+  const startDate = `${year}-${String(month).padStart(2, "0")}-01`;
+  const endDate = `${year}-${String(month).padStart(2, "0")}-${String(lastDay).padStart(2, "0")}`;
+
+  if (isSupabaseConfigured && supabase) {
+    try {
+      const { data, error } = await supabase
+        .from("attendance_records")
+        .select("*")
+        .gte("work_date", startDate)
+        .lte("work_date", endDate)
+        .order("work_date", { ascending: true });
+
+      if (!error && data) {
+        return data.map((item) => {
+          const timeStr = item.check_in_at
+            ? new Date(item.check_in_at).toLocaleTimeString("id-ID", {
+                hour: "2-digit",
+                minute: "2-digit",
+              })
+            : "—";
+          return {
+            id: item.id,
+            userId: item.user_id,
+            name: item.user_name || "Manpower",
+            role: item.user_role || "MD",
+            area: item.area_code || "Surabaya",
+            checkIn: timeStr,
+            status: statusMap[item.status?.toLowerCase()] || item.status || "Great",
+            rawStatus: item.status?.toLowerCase() || "great",
+            note: item.notes || "Presensi GPS",
+            userCode: item.user_code,
+            selfiePath: item.selfie_path,
+            latitude: item.latitude != null ? Number(item.latitude) : undefined,
+            longitude: item.longitude != null ? Number(item.longitude) : undefined,
+            workDate: item.work_date,
+            divisionCode: item.division_code,
+          };
+        });
+      }
+    } catch (err) {
+      console.warn("fetchMonthlyAttendance exception:", err);
+    }
+  }
+
+  // Fallback kumpulkan dari localStorage untuk bulan tsb
+  const localItems: LiveAttendanceItem[] = [];
+  for (let d = 1; d <= lastDay; d++) {
+    const dateKey = `${year}-${String(month).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+    localItems.push(...getLocalAttendanceRecords(dateKey));
+  }
+  return localItems;
+}
+
+/**
  * READ (R) - Memeriksa status presensi user hari ini dari Supabase
  */
 export async function checkUserCheckedInToday(

@@ -15,6 +15,7 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { isAdministrator, roleBadgeLabel } from "../lib/access";
 import {
   fetchTodayAttendance,
   checkUserCheckedInToday,
@@ -29,7 +30,6 @@ import {
   divisionMeta,
 } from "../lib/authService";
 import type {
-  AccountLevel,
   DemoAccount,
   ModuleKey,
   OperationalRole,
@@ -57,7 +57,7 @@ interface PageContentProps {
 }
 
 /* =========================================================================
-   2. MODUL ABSENSI & FORMAT REKAP ABSEN BULANAN (SESUAI GAMBAR 3)
+   MODUL ABSENSI & FORMAT REKAP ABSEN BULANAN
    ========================================================================= */
 function AttendanceModule({
   account,
@@ -72,7 +72,6 @@ function AttendanceModule({
   const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [liveAttendanceList, setLiveAttendanceList] = useState<LiveAttendanceItem[]>([]);
 
-  // Muat data presensi hari ini dan periksa status check-in user
   const loadAttendance = useCallback(async () => {
     try {
       const list = await fetchTodayAttendance();
@@ -87,7 +86,6 @@ function AttendanceModule({
     void loadAttendance();
   }, [loadAttendance]);
 
-  // Sinkronisasi otomatis saat ada event broadcast data_changed atau attendance-updated
   useEffect(() => {
     const handleSync = () => {
       void loadAttendance();
@@ -102,7 +100,6 @@ function AttendanceModule({
 
   return (
     <div className="module-container">
-      {/* Kartu Profil & Identitas Manpower Presensi (Sesuai CSV: Role & Data Master) */}
       <article className="panel user-profile-identity-card">
         <div className="identity-card-left">
           <div className={`avatar-circle large level-${account.level}`}>
@@ -111,15 +108,15 @@ function AttendanceModule({
           <div className="identity-info-block">
             <div className="identity-name-row">
               <h2>{account.name}</h2>
-              <span className={`role-tag-pill ${account.role.toLowerCase()}`}>
-                {account.role} • {account.level.toUpperCase()}
+              <span className={`role-tag-pill ${account.level === "master" ? "fc" : account.role.toLowerCase()}`}>
+                {roleBadgeLabel(account)}
               </span>
               <span className="gender-badge-pill">
                 {account.gender || "Laki-laki"}
               </span>
             </div>
             <div className="identity-tags-row">
-              <span><strong>Posisi:</strong> {account.position || account.role}</span>
+              <span><strong>Posisi:</strong> {account.position || roleBadgeLabel(account)}</span>
               <span><strong>Area:</strong> {account.area}</span>
               <span><strong>Kode:</strong> {account.code || account.id}</span>
               <span><strong>WA:</strong> {account.phone || "—"}</span>
@@ -156,7 +153,7 @@ function AttendanceModule({
           <span className="eyebrow-tag">WORKFORCE MANAGEMENT</span>
           <h1 className="module-title">Absensi & Format Rekap Absen</h1>
           <p className="module-desc">
-            Monitoring kehadiran 30/31 hari, selfie check-in, GPS latitude-longitude, Holiday Setting, dan Format Rekap Absen Excel/PDF.
+            Monitoring kehadiran bulanan, selfie check-in, GPS latitude-longitude, Holiday Setting, dan Format Rekap Absen Excel/PDF.
           </p>
         </div>
 
@@ -165,7 +162,7 @@ function AttendanceModule({
             className={`pill-tab-toggle ${tab === "rekap" ? "active" : ""}`}
             onClick={() => setTab("rekap")}
           >
-            <FileSpreadsheet size={15} /> Format Rekap Excel (30 Hari)
+            <FileSpreadsheet size={15} /> Format Rekap Excel
           </button>
           <button
             className={`pill-tab-toggle ${tab === "checkin" ? "active" : ""}`}
@@ -179,7 +176,6 @@ function AttendanceModule({
       {tab === "rekap" ? (
         <AttendanceRekapPanel onToast={onToast} />
       ) : (
-        /* Presensi Check-In Harian GPS & Foto Selfie (Supabase Live & Local R2 Storage) */
         <AttendanceCheckinSection
           account={account}
           liveList={liveAttendanceList}
@@ -188,7 +184,6 @@ function AttendanceModule({
         />
       )}
 
-      {/* Profile Modal for Self Editing */}
       <ProfileModal
         account={account}
         open={profileModalOpen}
@@ -201,7 +196,7 @@ function AttendanceModule({
 }
 
 /* =========================================================================
-   MODUL KELOLA AKUN & MANPOWER (SUPABASE USERNAMES & PASSWORDS CRUD)
+   MODUL KELOLA AKUN & ROLE (FULL DI ADMINISTRATOR)
    ========================================================================= */
 function UsersModule({
   account,
@@ -210,37 +205,29 @@ function UsersModule({
   account: DemoAccount;
   onToast: (message: string) => void;
 }) {
-  const isMaster = account.level === "master";
-  const isAdmin = account.level === "admin";
-  const isUser = account.level === "user";
-  const canCreate = isMaster || isAdmin;
+  const isAdmin = isAdministrator(account);
 
   const [search, setSearch] = useState("");
   const [roleFilter, setRoleFilter] = useState<string>("ALL");
-  const [levelFilter, setLevelFilter] = useState<string>("ALL");
   const [accountsList, setAccountsList] = useState<DemoAccount[]>([]);
   const [loading, setLoading] = useState(true);
   const [showPasswords, setShowPasswords] = useState<Record<string, boolean>>({});
 
-  // State Modal Buat Akun Baru (Hierarki)
+  // State Modal Buat Akun Baru
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [newUsername, setNewUsername] = useState("");
   const [newPassword, setNewPassword] = useState("123");
   const [newFullName, setNewFullName] = useState("");
-  const [newDivision, setNewDivision] = useState<OperationalRole>(
-    isAdmin ? (account.role as OperationalRole) : "FC"
-  );
-  const [newLevel, setNewLevel] = useState<AccountLevel>("user");
-  const [newArea, setNewArea] = useState(account.area || "Surabaya");
+  const [newRole, setNewRole] = useState<OperationalRole>("FC");
+  const [newArea, setNewArea] = useState("Surabaya");
   const [newPhone, setNewPhone] = useState("");
   const [submittingCreate, setSubmittingCreate] = useState(false);
 
-  // State Modal Edit / Ganti Password
+  // State Modal Edit Akun
   const [editModalOpen, setEditModalOpen] = useState(false);
   const [targetAccount, setTargetAccount] = useState<DemoAccount | null>(null);
   const [editPassword, setEditPassword] = useState("");
-  const [editDivision, setEditDivision] = useState<OperationalRole>("FC");
-  const [editLevel, setEditLevel] = useState<AccountLevel>("user");
+  const [editRole, setEditRole] = useState<OperationalRole>("FC");
   const [submittingEdit, setSubmittingEdit] = useState(false);
 
   const loadAccounts = useCallback(async () => {
@@ -264,13 +251,7 @@ function UsersModule({
   };
 
   const handleOpenCreateModal = () => {
-    if (isAdmin) {
-      setNewDivision((account.role as OperationalRole) || "FC");
-      setNewLevel("user");
-    } else if (isMaster) {
-      setNewDivision("FC");
-      setNewLevel("user");
-    }
+    setNewRole("FC");
     setNewPassword("123");
     setCreateModalOpen(true);
   };
@@ -283,14 +264,14 @@ function UsersModule({
         username: newUsername,
         password: newPassword,
         fullName: newFullName,
-        division: isAdmin ? (account.role as OperationalRole) : newDivision,
-        level: isAdmin ? "user" : newLevel,
-        area: newArea,
+        division: newRole,
+        level: newRole === "ALL" ? "master" : "user",
+        area: newRole === "ALL" ? "Nasional" : newArea,
         phone: newPhone,
         creatorAccount: account,
       });
 
-      onToast(`Akun @${newUsername} berhasil didaftarkan sesuai hierarki!`);
+      onToast(`Akun @${newUsername} berhasil didaftarkan!`);
       setCreateModalOpen(false);
       setNewUsername("");
       setNewPassword("123");
@@ -306,9 +287,8 @@ function UsersModule({
 
   const handleOpenEdit = (acc: DemoAccount) => {
     setTargetAccount(acc);
-    setEditPassword(acc.password || "123");
-    setEditDivision((acc.role as OperationalRole) || "FC");
-    setEditLevel(acc.level || "user");
+    setEditPassword("");
+    setEditRole(acc.level === "master" ? "ALL" : acc.role);
     setEditModalOpen(true);
   };
 
@@ -322,12 +302,12 @@ function UsersModule({
         targetAccount.id,
         targetAccount.code || targetAccount.username || targetAccount.id,
         editPassword,
-        isMaster ? editDivision : undefined,
-        isMaster ? editLevel : undefined
+        editRole,
+        editRole === "ALL" ? "master" : "user"
       );
 
       if (success) {
-        onToast(`Kredensial akun @${targetAccount.username || targetAccount.code} berhasil diperbarui!`);
+        onToast(`Akun @${targetAccount.username || targetAccount.code} berhasil diperbarui!`);
         setEditModalOpen(false);
         await loadAccounts();
       } else {
@@ -355,42 +335,32 @@ function UsersModule({
     }
   };
 
-  // Cek apakah user saat ini boleh mengedit/menghapus akun tertentu
-  const canManageTarget = (target: DemoAccount) => {
-    if (isMaster) return true;
-    if (isAdmin) {
-      // Admin hanya bisa mengelola User dari divisinya sendiri
-      return target.role === account.role && target.level === "user";
-    }
-    return false;
-  };
-
   const filtered = useMemo(() => {
     return accountsList.filter((m) => {
-      const matchRole = roleFilter === "ALL" || m.role === roleFilter;
-      const matchLevel = levelFilter === "ALL" || m.level === levelFilter;
+      const matchRole =
+        roleFilter === "ALL"
+          ? true
+          : roleFilter === "ADMIN"
+          ? m.level === "master"
+          : m.level !== "master" && m.role === roleFilter;
       const matchSearch =
         search === "" ||
         m.name.toLowerCase().includes(search.toLowerCase()) ||
         (m.username && m.username.toLowerCase().includes(search.toLowerCase())) ||
         (m.code && m.code.toLowerCase().includes(search.toLowerCase())) ||
         m.area.toLowerCase().includes(search.toLowerCase());
-      return matchRole && matchLevel && matchSearch;
+      return matchRole && matchSearch;
     });
-  }, [accountsList, roleFilter, levelFilter, search]);
+  }, [accountsList, roleFilter, search]);
 
   return (
     <div className="module-container">
       <div className="module-header-row">
         <div>
-          <span className="eyebrow-tag">ADMINISTRASI • HIERARKI AKUN</span>
-          <h1 className="module-title">Daftar Akun Resmi & Hak Akses</h1>
+          <span className="eyebrow-tag">ADMINISTRATOR • KELOLA AKUN</span>
+          <h1 className="module-title">Daftar Akun & Role Sistem</h1>
           <p className="module-desc">
-            {isMaster
-              ? "Akses Master: Anda dapat mendaftarkan Admin dan User untuk seluruh divisi operasional."
-              : isAdmin
-              ? `Akses Admin Divisi ${account.role}: Anda dapat mendaftarkan User Lapangan untuk divisi ${account.role}.`
-              : `Akses User Lapangan ${account.role}: Anda dapat melihat daftar akun resmi yang terdaftar.`}
+            Seluruh pendaftaran, perubahan role, ganti password, dan penghapusan akun dikelola terpusat oleh Administrator.
           </p>
         </div>
 
@@ -402,7 +372,7 @@ function UsersModule({
           >
             <RefreshCw size={14} className={loading ? "spin" : ""} /> Refresh Data
           </button>
-          {canCreate && (
+          {isAdmin && (
             <button
               className="btn-primary-action"
               onClick={handleOpenCreateModal}
@@ -413,21 +383,15 @@ function UsersModule({
         </div>
       </div>
 
-      {/* Info Banner Hierarki Akun */}
+      {/* Info Banner */}
       <div className="account-info-banner">
         <div className="account-info-icon">
           <KeyRound size={20} />
         </div>
         <div className="account-info-content">
-          <strong>Aturan Hierarki Akun (1 Akun = 1 Role & Status Tetap)</strong>
+          <strong>Struktur Role Langsung (Terpusat di Administrator)</strong>
           <p>
-            {isMaster ? (
-              <>👑 <strong>Akses Master:</strong> Anda memiliki wewenang penuh untuk mendaftarkan akun Admin Divisi maupun User Lapangan ke seluruh divisi.</>
-            ) : isAdmin ? (
-              <>🛡️ <strong>Akses Admin Divisi ({account.role}):</strong> Anda berwenang mendaftarkan akun User Lapangan untuk divisi <strong>{account.role}</strong>. Akun Admin diregistrasikan oleh Master.</>
-            ) : (
-              <>👤 <strong>Akses User Lapangan ({account.role}):</strong> Setiap akun terikat dengan 1 role dan status tetap. Pembuatan akun dilakukan oleh Admin atau Master.</>
-            )}
+            Tidak ada pembagian admin/user per divisi. Pengelolaan akun & pengaturan sistem sepenuhnya berada di <strong>Administrator</strong>, sedangkan role operasional langsung memakai <strong>FC, MD, MDPS, Salesman, TS,</strong> dan <strong>KAM</strong>.
           </p>
         </div>
       </div>
@@ -444,43 +408,31 @@ function UsersModule({
         </div>
 
         <div className="role-tabs-segmented">
-          {["ALL", "FC", "MD", "MDPS", "Salesman", "TS", "KAM"].map((r) => (
+          {[
+            { key: "ALL", label: "Semua" },
+            { key: "ADMIN", label: "Administrator" },
+            { key: "FC", label: "FC" },
+            { key: "MD", label: "MD" },
+            { key: "MDPS", label: "MDPS" },
+            { key: "Salesman", label: "Salesman" },
+            { key: "TS", label: "TS" },
+            { key: "KAM", label: "KAM" },
+          ].map((r) => (
             <button
-              key={r}
-              className={roleFilter === r ? "active" : ""}
-              onClick={() => setRoleFilter(r)}
+              key={r.key}
+              className={roleFilter === r.key ? "active" : ""}
+              onClick={() => setRoleFilter(r.key)}
             >
-              {r}
+              {r.label}
             </button>
           ))}
-        </div>
-
-        <div className="role-tabs-segmented" style={{ marginLeft: "auto" }}>
-          <button
-            className={levelFilter === "ALL" ? "active" : ""}
-            onClick={() => setLevelFilter("ALL")}
-          >
-            Semua
-          </button>
-          <button
-            className={levelFilter === "admin" ? "active" : ""}
-            onClick={() => setLevelFilter("admin")}
-          >
-            Admin
-          </button>
-          <button
-            className={levelFilter === "user" ? "active" : ""}
-            onClick={() => setLevelFilter("user")}
-          >
-            User
-          </button>
         </div>
       </div>
 
       {/* Accounts Table */}
       <article className="panel">
         <div className="panel-top-row">
-          <h2 className="panel-title">Daftar Akun Personil Terdaftar</h2>
+          <h2 className="panel-title">Daftar Akun Terdaftar</h2>
           <span className="count-pill">{filtered.length} Akun Aktif</span>
         </div>
 
@@ -488,27 +440,27 @@ function UsersModule({
           <table>
             <thead>
               <tr>
-                <th>Divisi & Role</th>
+                <th>Role</th>
                 <th>Username Akun</th>
                 <th>Password</th>
                 <th>Nama Lengkap</th>
                 <th>Area Penugasan</th>
                 <th>Jabatan / Posisi</th>
                 <th>WhatsApp</th>
-                {canCreate && <th style={{ textAlign: "right" }}>Aksi Akun</th>}
+                {isAdmin && <th style={{ textAlign: "right" }}>Aksi Akun</th>}
               </tr>
             </thead>
             <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan={canCreate ? 8 : 7} style={{ textAlign: "center", padding: "32px", color: "var(--color-muted)" }}>
+                  <td colSpan={isAdmin ? 8 : 7} style={{ textAlign: "center", padding: "32px", color: "var(--color-muted)" }}>
                     <RefreshCw size={20} className="spin" style={{ margin: "0 auto 8px" }} />
                     <div>Memuat akun dari Supabase database...</div>
                   </td>
                 </tr>
               ) : filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={canCreate ? 8 : 7} style={{ textAlign: "center", padding: "32px", color: "var(--color-muted)" }}>
+                  <td colSpan={isAdmin ? 8 : 7} style={{ textAlign: "center", padding: "32px", color: "var(--color-muted)" }}>
                     Tidak ada akun yang sesuai dengan filter pencarian.
                   </td>
                 </tr>
@@ -516,18 +468,14 @@ function UsersModule({
                 filtered.map((item) => {
                   const accCode = item.code || item.username || item.id;
                   const isPassVisible = Boolean(showPasswords[accCode]);
-                  const passVal = item.password || "123";
-                  const canEditThisRow = canManageTarget(item);
+                  const passVal = item.password || "••••••••";
 
                   return (
                     <tr key={accCode}>
                       <td>
-                        <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
-                          <span className={`role-tag-pill ${item.role.toLowerCase()}`}>{item.role}</span>
-                          <span className={`badge-level-chip ${item.level}`} style={{ fontSize: "10px", padding: "2px 6px" }}>
-                            {item.level.toUpperCase()}
-                          </span>
-                        </div>
+                        <span className={`role-tag-pill ${item.level === "master" ? "fc" : item.role.toLowerCase()}`}>
+                          {roleBadgeLabel(item)}
+                        </span>
                       </td>
                       <td>
                         <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
@@ -539,14 +487,14 @@ function UsersModule({
                       </td>
                       <td>
                         <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                          <code style={{ background: "rgba(0,0,0,0.05)", padding: "2px 6px", borderRadius: "4px" }}>
+                          <code style={{ background: "rgba(0,0,0,0.05)", padding: "2px 6px", borderRadius: "4px", maxWidth: "120px", overflow: "hidden", textOverflow: "ellipsis" }}>
                             {isPassVisible ? passVal : "••••••"}
                           </code>
                           <button
                             type="button"
                             className="btn-icon-tiny"
                             onClick={() => togglePasswordVisibility(accCode)}
-                            title={isPassVisible ? "Sembunyikan password" : "Lihat password"}
+                            title={isPassVisible ? "Sembunyikan password" : "Lihat hash/password"}
                           >
                             {isPassVisible ? <EyeOff size={13} /> : <Eye size={13} />}
                           </button>
@@ -566,30 +514,24 @@ function UsersModule({
                       </td>
                       <td>{item.position || "—"}</td>
                       <td>{item.phone || "—"}</td>
-                      {canCreate && (
+                      {isAdmin && (
                         <td style={{ textAlign: "right" }}>
-                          {canEditThisRow ? (
-                            <div style={{ display: "flex", gap: "6px", justifyContent: "flex-end" }}>
-                              <button
-                                className="btn-table-action"
-                                onClick={() => handleOpenEdit(item)}
-                                title="Ubah Password atau Data"
-                              >
-                                <Edit2 size={13} /> Edit
-                              </button>
-                              <button
-                                className="btn-table-action danger"
-                                onClick={() => void handleDelete(item)}
-                                title="Hapus Akun Ini"
-                              >
-                                <Trash2 size={13} /> Hapus
-                              </button>
-                            </div>
-                          ) : (
-                            <span style={{ fontSize: "11px", color: "var(--color-muted)" }}>
-                              Terkunci
-                            </span>
-                          )}
+                          <div style={{ display: "flex", gap: "6px", justifyContent: "flex-end" }}>
+                            <button
+                              className="btn-table-action"
+                              onClick={() => handleOpenEdit(item)}
+                              title="Ubah Role atau Password"
+                            >
+                              <Edit2 size={13} /> Edit
+                            </button>
+                            <button
+                              className="btn-table-action danger"
+                              onClick={() => void handleDelete(item)}
+                              title="Hapus Akun Ini"
+                            >
+                              <Trash2 size={13} /> Hapus
+                            </button>
+                          </div>
                         </td>
                       )}
                     </tr>
@@ -601,14 +543,14 @@ function UsersModule({
         </div>
       </article>
 
-      {/* ================= MODAL BUAT AKUN BARU SESUAI HIERARKI ================= */}
+      {/* ================= MODAL BUAT AKUN BARU ================= */}
       {createModalOpen && (
         <div className="modal-backdrop">
           <div className="modal-card" style={{ maxWidth: "560px" }}>
             <div className="modal-head">
               <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
                 <UserPlus size={18} className="text-primary-link" />
-                <h3>Buat Akun Baru ({isAdmin ? `User Divisi ${account.role}` : "Hierarki"})</h3>
+                <h3>Buat Akun Baru</h3>
               </div>
               <button className="close-btn" onClick={() => setCreateModalOpen(false)}>
                 <X size={18} />
@@ -616,24 +558,6 @@ function UsersModule({
             </div>
 
             <form onSubmit={handleCreateSubmit} style={{ padding: "16px 20px" }}>
-              <div
-                style={{
-                  background: isAdmin ? "#eff6ff" : "#f0fdf4",
-                  border: `1px solid ${isAdmin ? "#bfdbfe" : "#bbf7d0"}`,
-                  borderRadius: "8px",
-                  padding: "10px 14px",
-                  marginBottom: "16px",
-                  fontSize: "12px",
-                  color: isAdmin ? "#1e40af" : "#166534",
-                }}
-              >
-                {isAdmin ? (
-                  <>📌 <strong>Hak Akses Admin {account.role}:</strong> Akun yang didaftarkan otomatis berstatus <strong>User Lapangan</strong> untuk divisi <strong>{account.role}</strong>.</>
-                ) : (
-                  <>👑 <strong>Hak Akses Master:</strong> Anda dapat mendaftarkan akun untuk divisi dan level mana saja.</>
-                )}
-              </div>
-
               <div className="login-inputs-grid">
                 <div className="login-input-group">
                   <label>Username Baru:</label>
@@ -669,47 +593,19 @@ function UsersModule({
                   />
                 </div>
 
-                <div className="login-input-group">
-                  <label>Divisi Kerja:</label>
-                  {isAdmin ? (
-                    <input
-                      type="text"
-                      value={`${account.role} (${divisionMeta[account.role]?.name || account.role})`}
-                      disabled
-                      className="readonly-input"
-                    />
-                  ) : (
-                    <select
-                      value={newDivision}
-                      onChange={(e) => setNewDivision(e.target.value as OperationalRole)}
-                    >
-                      {operationalDivisions.map((d) => (
-                        <option key={d} value={d}>
-                          {d} — {divisionMeta[d]?.name || d}
-                        </option>
-                      ))}
-                    </select>
-                  )}
-                </div>
-
-                <div className="login-input-group">
-                  <label>Level Akses:</label>
-                  {isAdmin ? (
-                    <input
-                      type="text"
-                      value="User Lapangan"
-                      disabled
-                      className="readonly-input"
-                    />
-                  ) : (
-                    <select
-                      value={newLevel}
-                      onChange={(e) => setNewLevel(e.target.value as AccountLevel)}
-                    >
-                      <option value="user">User Lapangan</option>
-                      <option value="admin">Admin Divisi</option>
-                    </select>
-                  )}
+                <div className="login-input-group full-width">
+                  <label>Role Akun:</label>
+                  <select
+                    value={newRole}
+                    onChange={(e) => setNewRole(e.target.value as OperationalRole)}
+                  >
+                    <option value="ALL">Administrator — Kendali Penuh Sistem</option>
+                    {operationalDivisions.map((d) => (
+                      <option key={d} value={d}>
+                        {d} — {divisionMeta[d]?.name || d}
+                      </option>
+                    ))}
+                  </select>
                 </div>
 
                 <div className="login-input-group">
@@ -755,14 +651,14 @@ function UsersModule({
         </div>
       )}
 
-      {/* ================= MODAL EDIT / GANTI PASSWORD ================= */}
+      {/* ================= MODAL EDIT ROLE / GANTI PASSWORD ================= */}
       {editModalOpen && targetAccount && (
         <div className="modal-backdrop">
           <div className="modal-card" style={{ maxWidth: "480px" }}>
             <div className="modal-head">
               <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
                 <KeyRound size={18} className="text-primary-link" />
-                <h3>Ubah Password Akun</h3>
+                <h3>Edit Akun & Role</h3>
               </div>
               <button className="close-btn" onClick={() => setEditModalOpen(false)}>
                 <X size={18} />
@@ -775,50 +671,35 @@ function UsersModule({
                   Akun: <strong>@{targetAccount.username || targetAccount.code}</strong>
                 </div>
                 <div style={{ fontSize: "13px", color: "var(--color-muted)" }}>
-                  Nama: <strong>{targetAccount.name}</strong> ({targetAccount.role} • {targetAccount.level.toUpperCase()})
+                  Nama: <strong>{targetAccount.name}</strong> ({roleBadgeLabel(targetAccount)})
                 </div>
               </div>
 
               <div className="login-inputs-grid">
                 <div className="login-input-group full-width">
-                  <label>Password Baru:</label>
+                  <label>Password Baru (kosongkan jika tidak diubah):</label>
                   <input
                     type="text"
                     value={editPassword}
                     onChange={(e) => setEditPassword(e.target.value)}
-                    placeholder="Masukkan password baru"
-                    required
+                    placeholder="Kosongkan jika tetap memakai password lama"
                   />
                 </div>
 
-                {isMaster && (
-                  <>
-                    <div className="login-input-group">
-                      <label>Ubah Divisi:</label>
-                      <select
-                        value={editDivision}
-                        onChange={(e) => setEditDivision(e.target.value as OperationalRole)}
-                      >
-                        {operationalDivisions.map((d) => (
-                          <option key={d} value={d}>
-                            {d}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
-                    <div className="login-input-group">
-                      <label>Ubah Level:</label>
-                      <select
-                        value={editLevel}
-                        onChange={(e) => setEditLevel(e.target.value as AccountLevel)}
-                      >
-                        <option value="user">User Lapangan</option>
-                        <option value="admin">Admin Divisi</option>
-                      </select>
-                    </div>
-                  </>
-                )}
+                <div className="login-input-group full-width">
+                  <label>Role Akun:</label>
+                  <select
+                    value={editRole}
+                    onChange={(e) => setEditRole(e.target.value as OperationalRole)}
+                  >
+                    <option value="ALL">Administrator — Kendali Penuh Sistem</option>
+                    {operationalDivisions.map((d) => (
+                      <option key={d} value={d}>
+                        {d} — {divisionMeta[d]?.name || d}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
 
               <div className="modal-foot" style={{ marginTop: "20px" }}>
@@ -834,7 +715,7 @@ function UsersModule({
                   className="btn-primary-action"
                   disabled={submittingEdit}
                 >
-                  {submittingEdit ? "Menyimpan Perubahan..." : "Simpan Password Baru"}
+                  {submittingEdit ? "Menyimpan Perubahan..." : "Simpan Perubahan"}
                 </button>
               </div>
             </form>

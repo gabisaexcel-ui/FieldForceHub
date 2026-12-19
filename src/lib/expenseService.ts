@@ -1,4 +1,3 @@
-import { initialExpenses } from "../data/mockData";
 import { logAudit, pushNotification } from "./notificationService";
 import { isSupabaseConfigured, supabase } from "./supabase";
 import type { DemoAccount, ExpenseClaim, OperationalRole } from "../types";
@@ -41,7 +40,7 @@ export async function fetchExpenses(): Promise<ExpenseClaim[]> {
         .from("expense_claims")
         .select("*")
         .order("created_at", { ascending: false });
-      if (!error && data && data.length > 0) {
+      if (!error && data) {
         const mapped: ExpenseClaim[] = data.map((d: any) => ({
           id: d.claim_number || d.id,
           employee: d.employee_name || d.user_code || "Manpower",
@@ -52,7 +51,7 @@ export async function fetchExpenses(): Promise<ExpenseClaim[]> {
           type: (d.claim_type as ExpenseClaim["type"]) || "ATK",
           amount: Number(d.amount || 0),
           date: d.receipt_date || "",
-          periodKey: d.period_key || "2026-09",
+          periodKey: d.period_key || (d.receipt_date ? String(d.receipt_date).slice(0, 7) : new Date().toISOString().slice(0, 7)),
           receiptPhoto: d.receipt_path || undefined,
           receiptKey: d.receipt_path || undefined,
           status: mapDbStatus(d.status),
@@ -63,8 +62,8 @@ export async function fetchExpenses(): Promise<ExpenseClaim[]> {
         localStorage.setItem(EXPENSE_STORAGE_KEY, JSON.stringify(mapped));
         return mapped;
       }
-    } catch {
-      // fallback
+    } catch (err) {
+      console.warn("fetchExpenses error:", err);
     }
   }
   try {
@@ -73,8 +72,7 @@ export async function fetchExpenses(): Promise<ExpenseClaim[]> {
   } catch {
     // ignore
   }
-  localStorage.setItem(EXPENSE_STORAGE_KEY, JSON.stringify(initialExpenses));
-  return initialExpenses;
+  return [];
 }
 
 function mapDbStatus(status: string): ExpenseClaim["status"] {
@@ -262,19 +260,31 @@ export async function processMonthlyExpenses(
   actor: DemoAccount
 ): Promise<ExpenseClaim[]> {
   const current = await fetchExpenses();
+  const targetIds: string[] = [];
   const next = current.map((c) => {
     if (c.status === "Approved" && (!periodKey || periodKey === "ALL" || c.periodKey === periodKey)) {
+      targetIds.push(c.id);
       return { ...c, status: "Proses" as const };
     }
     return c;
   });
   localStorage.setItem(EXPENSE_STORAGE_KEY, JSON.stringify(next));
+
+  if (isSupabaseConfigured && supabase && targetIds.length > 0) {
+    for (const id of targetIds) {
+      await supabase
+        .from("expense_claims")
+        .update({ status: "processing", updated_at: new Date().toISOString() })
+        .eq("claim_number", id);
+    }
+  }
+
   logAudit({
     actorName: actor.name,
     actorRole: actor.role,
     action: "PROCESS_MONTHLY_EXPENSE",
     module: "Report Expenses",
-    detail: `Rekap periode ${periodKey} dipindah ke status Proses pencairan`,
+    detail: `Rekap periode ${periodKey} (${targetIds.length} klaim) dipindah ke status Proses pencairan`,
   });
   notifyChange();
   return next;

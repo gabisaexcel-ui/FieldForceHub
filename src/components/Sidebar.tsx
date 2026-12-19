@@ -7,11 +7,9 @@ import {
   FileBarChart,
   FileSignature,
   FolderTree,
-  HelpCircle,
   Home,
   LayoutDashboard,
   LogOut,
-  MessageSquare,
   PackageSearch,
   Settings,
   ShieldAlert,
@@ -20,7 +18,7 @@ import {
   Zap,
 } from "lucide-react";
 import { navigation } from "../data/navigation";
-import { visibleModules } from "../lib/access";
+import { roleBadgeLabel, visibleModules } from "../lib/access";
 import type { DemoAccount, ModuleKey } from "../types";
 
 const icons: Record<ModuleKey, typeof LayoutDashboard> = {
@@ -123,7 +121,7 @@ export function Sidebar({ account, active, open, onClose, onNavigate, onLogout }
             <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
               <strong>CORP NAME</strong>
               <span className={`badge-level-chip ${account.level}`} style={{ fontSize: "9px", padding: "1px 5px" }}>
-                {account.role} • {account.level.toUpperCase()}
+                {roleBadgeLabel(account)}
               </span>
             </div>
             <small>FieldForce Hub</small>
@@ -193,7 +191,6 @@ export function Sidebar({ account, active, open, onClose, onNavigate, onLogout }
                   {items.map((item) => {
                     const Icon = icons[item.key] || FolderTree;
                     const isActive = active === item.key;
-                    const subItems = item.subItems || ["Overview", "Aktivitas", "Laporan"];
 
                     return (
                       <div className={`nav-item-wrap ${isActive ? "active" : ""}`} key={item.key}>
@@ -207,25 +204,6 @@ export function Sidebar({ account, active, open, onClose, onNavigate, onLogout }
                           <Icon size={18} strokeWidth={1.9} />
                           <span>{item.label}</span>
                         </button>
-
-                        {/* Tree branches submenu with clean connecting lines */}
-                        {isActive && (
-                          <div className="nav-tree" aria-label={`Submenu ${item.label}`}>
-                            {subItems.map((sub, index) => (
-                              <div
-                                key={sub}
-                                className={`tree-item ${index === 0 ? "active" : ""}`}
-                                onClick={() => {
-                                  onNavigate(item.key);
-                                  onClose();
-                                }}
-                              >
-                                <span className="tree-branch" />
-                                <span className="tree-label">{sub}</span>
-                              </div>
-                            ))}
-                          </div>
-                        )}
                       </div>
                     );
                   })}
@@ -234,36 +212,9 @@ export function Sidebar({ account, active, open, onClose, onNavigate, onLogout }
             );
           })}
 
-          {/* Additional bottom navigation items matching mockup */}
-          <div className="nav-group secondary-group">
-            <p className="nav-group-label">Help & Support</p>
-            <button
-              className={`nav-link ${active === "settings" ? "active" : ""}`}
-              onClick={() => {
-                onNavigate("settings");
-                onClose();
-              }}
-            >
-              <Settings size={18} strokeWidth={1.8} />
-              <span>Settings</span>
-            </button>
-            <button
-              className="nav-link"
-              onClick={() => alert("Fitur Pesan & Notifikasi Terhubung dengan Supabase Realtime")}
-            >
-              <MessageSquare size={18} strokeWidth={1.8} />
-              <span>Messages</span>
-            </button>
-            <button
-              className="nav-link"
-              onClick={() =>
-                alert("FieldForce Hub Guide: Hubungi Field Coordinator atau Admin Divisi jika butuh bantuan.")
-              }
-            >
-              <HelpCircle size={18} strokeWidth={1.8} />
-              <span>Help</span>
-            </button>
-            {onLogout && (
+          {/* Bottom logout action */}
+          {onLogout && (
+            <div className="nav-group secondary-group">
               <button
                 className="nav-link"
                 style={{ color: "#ef4444", marginTop: "4px" }}
@@ -277,8 +228,8 @@ export function Sidebar({ account, active, open, onClose, onNavigate, onLogout }
                 <LogOut size={18} strokeWidth={1.8} />
                 <span>Keluar (Logout)</span>
               </button>
-            )}
-          </div>
+            </div>
+          )}
         </nav>
 
         {/* Sidebar Footer matching mockup copyright */}

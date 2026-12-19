@@ -15,8 +15,8 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { rawManpowerMaster } from "../../data/mockData";
 import { canReviewOperational } from "../../lib/access";
+import { fetchAllAccounts } from "../../lib/authService";
 import {
   downloadSkpExcelTemplate,
   downloadSkpPdf,
@@ -71,8 +71,15 @@ export function SkpModule({
   const [tab, setTab] = useState<"list" | "rekap" | "tambah-toko">("list");
   const [skpList, setSkpList] = useState<SkpDocument[]>([]);
   const [masterSkus, setMasterSkus] = useState<SkuItem[]>([]);
+  const [accounts, setAccounts] = useState<DemoAccount[]>([]);
   const [search, setSearch] = useState("");
   const [cityFilter, setCityFilter] = useState("ALL");
+
+  const nowDate = new Date();
+  const monthStartIso = `${nowDate.getFullYear()}-${String(nowDate.getMonth() + 1).padStart(2, "0")}-01`;
+  const monthEndIso = `${nowDate.getFullYear()}-${String(nowDate.getMonth() + 1).padStart(2, "0")}-${String(
+    new Date(nowDate.getFullYear(), nowDate.getMonth() + 1, 0).getDate()
+  ).padStart(2, "0")}`;
 
   // Create / Upload Excel Modal
   const [createModalOpen, setCreateModalOpen] = useState(false);
@@ -83,9 +90,9 @@ export function SkpModule({
   const [program, setProgram] = useState("Rafraksi Sell Out 5%");
   const [taNumber, setTaNumber] = useState("");
   const [mechanism, setMechanism] = useState("");
-  const [periodStart, setPeriodStart] = useState("2026-10-01");
-  const [periodEnd, setPeriodEnd] = useState("2026-10-31");
-  const [budgetNumber, setBudgetNumber] = useState("BG-2026-SBY-101");
+  const [periodStart, setPeriodStart] = useState(monthStartIso);
+  const [periodEnd, setPeriodEnd] = useState(monthEndIso);
+  const [budgetNumber, setBudgetNumber] = useState("BG-2026-SBY-001");
   const [budgetAmount, setBudgetAmount] = useState(10000000);
   const [salesmanName, setSalesmanName] = useState("Mochamad Hanif Aziz");
   const [skuSearch, setSkuSearch] = useState("");
@@ -107,9 +114,18 @@ export function SkpModule({
   const [claimAmount, setClaimAmount] = useState<string>("");
 
   const loadData = useCallback(async () => {
-    const [docs, skus] = await Promise.all([fetchSkpDocuments(), fetchMasterSkus()]);
+    const [docs, skus, accs] = await Promise.all([
+      fetchSkpDocuments(),
+      fetchMasterSkus(),
+      fetchAllAccounts(),
+    ]);
     setSkpList(docs);
     setMasterSkus(skus);
+    setAccounts(accs);
+    const firstSales = accs.find((a) => a.role === "Salesman" && a.level === "user") || accs.find((a) => a.role === "Salesman");
+    if (firstSales) {
+      setSalesmanName((prev) => prev || firstSales.name);
+    }
   }, []);
 
   useEffect(() => {
@@ -119,10 +135,10 @@ export function SkpModule({
     return () => window.removeEventListener("fieldforce:data-changed", sync);
   }, [loadData]);
 
-  const salesmanOptions = useMemo(
-    () => rawManpowerMaster.filter((m) => m.role === "Salesman"),
-    []
-  );
+  const salesmanOptions = useMemo(() => {
+    const list = accounts.filter((m) => m.role === "Salesman");
+    return list.length ? list : accounts;
+  }, [accounts]);
 
   const resolvedTs = useMemo(() => resolveTsForCity(city), [city]);
 
@@ -454,7 +470,14 @@ export function SkpModule({
                 </tr>
               </thead>
               <tbody>
-                {visibleList.map((item) => (
+                {visibleList.length === 0 ? (
+                  <tr>
+                    <td colSpan={8} style={{ textAlign: "center", padding: 28 }} className="muted-text">
+                      Belum ada dokumen SKP. Klik <strong>"Buat SKP Manual"</strong>, <strong>"Upload Excel SKP"</strong>, atau <strong>"Ajukan Tambah Toko"</strong> untuk mulai.
+                    </td>
+                  </tr>
+                ) : (
+                  visibleList.map((item) => (
                   <tr key={item.id}>
                     <td>
                       <strong>{item.skpNumber}</strong>
@@ -585,7 +608,8 @@ export function SkpModule({
                       </div>
                     </td>
                   </tr>
-                ))}
+                ))
+                )}
               </tbody>
             </table>
           </div>
@@ -654,18 +678,26 @@ export function SkpModule({
                   </tr>
                 </thead>
                 <tbody>
-                  {visibleList.map((s) => (
-                    <tr key={s.id}>
-                      <td><strong>{s.skpNumber}</strong></td>
-                      <td>{s.store}</td>
-                      <td>{s.city}</td>
-                      <td>{s.periodStart} s/d {s.periodEnd}</td>
-                      <td><StatusBadge status={s.status} /></td>
-                      <td className="muted-text">{s.notRunningReason || "—"}</td>
-                      <td>{s.claimStatus}</td>
-                      <td>{s.claimAmount ? currency.format(s.claimAmount) : "—"}</td>
+                  {visibleList.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} style={{ textAlign: "center", padding: 24 }} className="muted-text">
+                        Belum ada data rekap program SKP.
+                      </td>
                     </tr>
-                  ))}
+                  ) : (
+                    visibleList.map((s) => (
+                      <tr key={s.id}>
+                        <td><strong>{s.skpNumber}</strong></td>
+                        <td>{s.store}</td>
+                        <td>{s.city}</td>
+                        <td>{s.periodStart} s/d {s.periodEnd}</td>
+                        <td><StatusBadge status={s.status} /></td>
+                        <td className="muted-text">{s.notRunningReason || "—"}</td>
+                        <td>{s.claimStatus}</td>
+                        <td>{s.claimAmount ? currency.format(s.claimAmount) : "—"}</td>
+                      </tr>
+                    ))
+                  )}
                 </tbody>
               </table>
             </div>
@@ -855,8 +887,8 @@ export function SkpModule({
                           onChange={(e) => setSalesmanName(e.target.value)}
                         >
                           {salesmanOptions.map((s) => (
-                            <option key={s.userCode} value={s.fullName}>
-                              {s.fullName} ({s.area})
+                            <option key={s.code || s.username || s.id} value={s.name}>
+                              {s.name} ({s.area})
                             </option>
                           ))}
                         </select>

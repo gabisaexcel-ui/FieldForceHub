@@ -11,6 +11,7 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useState } from "react";
+import { roleBadgeLabel } from "../lib/access";
 import { saveProfileData } from "../lib/profileService";
 import type { DemoAccount } from "../types";
 
@@ -106,8 +107,8 @@ export function ProfileModal({
         <div className="modal-head">
           <div className="modal-title-with-badge">
             <h3>Edit Data Diri & Kredensial Akun</h3>
-            <span className={`role-tag-pill ${account.role.toLowerCase()}`}>
-              {account.role} • {account.level.toUpperCase()}
+            <span className={`role-tag-pill ${account.level === "master" ? "fc" : account.role.toLowerCase()}`}>
+              {roleBadgeLabel(account)}
             </span>
           </div>
           <button className="close-btn" onClick={onClose} aria-label="Tutup">
@@ -123,12 +124,8 @@ export function ProfileModal({
               <strong>{account.code || account.id}</strong>
             </div>
             <div>
-              <span>Divisi:</span>
-              <strong>{account.division}</strong>
-            </div>
-            <div>
-              <span>Status Level:</span>
-              <strong>{account.level.toUpperCase()}</strong>
+              <span>Role:</span>
+              <strong>{roleBadgeLabel(account)}</strong>
             </div>
           </div>
 

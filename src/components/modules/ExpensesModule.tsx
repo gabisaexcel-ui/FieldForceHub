@@ -56,8 +56,9 @@ export function ExpensesModule({
   const [periodFilter, setPeriodFilter] = useState<string>("ALL");
 
   // Input Nota Baru Modal
+  const currentMonthKey = new Date().toISOString().slice(0, 7);
   const [modalOpen, setModalOpen] = useState(false);
-  const [claimDate, setClaimDate] = useState("2026-09-28");
+  const [claimDate, setClaimDate] = useState(() => new Date().toISOString().split("T")[0]);
   const [claimType, setClaimType] = useState<"ATK" | "PARKIR">("ATK");
   const [amount, setAmount] = useState(50000);
   const [notes, setNotes] = useState("");
@@ -123,10 +124,18 @@ export function ExpensesModule({
   );
   const balance = cashAdvance - totalClaim;
 
-  const uniqueEmployees = useMemo(
-    () => Array.from(new Set(claims.map((c) => c.employee))).sort(),
-    [claims]
-  );
+  const uniqueEmployees = useMemo(() => {
+    const names = Array.from(new Set(claims.map((c) => c.employee))).sort();
+    return names.length ? names : [account.name.toUpperCase()];
+  }, [claims, account.name]);
+
+  const periodOptions = useMemo(() => {
+    const set = new Set<string>([currentMonthKey]);
+    claims.forEach((c) => {
+      if (c.periodKey) set.add(c.periodKey);
+    });
+    return Array.from(set).sort().reverse();
+  }, [claims, currentMonthKey]);
 
   const handleReceiptPick = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -223,7 +232,7 @@ export function ExpensesModule({
           </div>
           <div>
             <span>PERIODE:</span>
-            <strong>{periodFilter === "ALL" ? "September–Oktober 2026" : periodFilter}</strong>
+            <strong>{periodFilter === "ALL" ? `Semua Periode (${currentMonthKey})` : periodFilter}</strong>
           </div>
         </div>
 
@@ -284,8 +293,11 @@ export function ExpensesModule({
             onChange={(e) => setPeriodFilter(e.target.value)}
           >
             <option value="ALL">Semua Periode</option>
-            <option value="2026-09">September 2026</option>
-            <option value="2026-10">Oktober 2026</option>
+            {periodOptions.map((p) => (
+              <option key={p} value={p}>
+                Periode {p}
+              </option>
+            ))}
           </select>
         </div>
 
@@ -394,7 +406,14 @@ export function ExpensesModule({
               </tr>
             </thead>
             <tbody>
-              {claimsWithBalance.map((item, index) => (
+              {claimsWithBalance.length === 0 ? (
+                <tr>
+                  <td colSpan={10} style={{ textAlign: "center", padding: 28 }} className="muted-text">
+                    Belum ada klaim nota expenses. Klik <strong>"Input Nota Baru"</strong> untuk menambahkan klaim pertama.
+                  </td>
+                </tr>
+              ) : (
+                claimsWithBalance.map((item, index) => (
                 <tr key={item.id}>
                   <td>{index + 1}</td>
                   <td>{item.date}</td>
@@ -498,7 +517,8 @@ export function ExpensesModule({
                     )}
                   </td>
                 </tr>
-              ))}
+              ))
+              )}
             </tbody>
           </table>
         </div>

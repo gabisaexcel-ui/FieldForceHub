@@ -126,7 +126,7 @@ export interface MonthlyAttendanceRecord {
   area: string;
   role: OperationalRole;
   email?: string;
-  days: Record<number, "1" | "OFF" | "C" | "SKD" | "i">;
+  days: Record<number, "1" | "OFF" | "C" | "SKD" | "i" | "-">;
   hk: number;
   drc: number;
   cuti: number;

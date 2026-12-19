@@ -5,13 +5,12 @@ import {
   KeyRound,
   Lock,
   Shield,
-  ShieldAlert,
   User,
   UserCheck,
   Zap,
 } from "lucide-react";
 import { useState } from "react";
-import { hierarchyAccounts, loginWithCredentials } from "../lib/authService";
+import { divisionMeta, hierarchyAccounts, loginWithCredentials } from "../lib/authService";
 import type { DemoAccount } from "../types";
 
 interface LoginPageProps {
@@ -23,8 +22,8 @@ export function LoginPage({ onLoginSuccess }: LoginPageProps) {
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  // State Login Form
-  const [loginUsername, setLoginUsername] = useState("fc_user");
+  // State Login Form (default ke Administrator)
+  const [loginUsername, setLoginUsername] = useState("administrator");
   const [loginPassword, setLoginPassword] = useState("123");
 
   const handleLoginSubmit = async (e: React.FormEvent) => {
@@ -34,8 +33,7 @@ export function LoginPage({ onLoginSuccess }: LoginPageProps) {
 
     try {
       const account = await loginWithCredentials(loginUsername, loginPassword);
-      // Redirect sesuai divisi (Master ke /FC atau /master, lainnya ke /:role)
-      const targetPath = account.level === "master" ? "/FC" : `/${account.role}`;
+      const targetPath = account.level === "master" ? "/admin" : `/${account.role}`;
       onLoginSuccess(account, targetPath);
     } catch (err: any) {
       setErrorMessage(err?.message || "Gagal masuk. Periksa username dan password Anda.");
@@ -44,50 +42,11 @@ export function LoginPage({ onLoginSuccess }: LoginPageProps) {
     }
   };
 
-  const handleFillQuickAccount = (item: typeof hierarchyAccounts[0]) => {
+  const handleFillQuickAccount = (item: (typeof hierarchyAccounts)[0]) => {
     setLoginUsername(item.username);
     setLoginPassword(item.pass);
     setErrorMessage(null);
   };
-
-  // Kelompokkan akun untuk tombol instan
-  const groupedAccounts = [
-    {
-      role: "FC",
-      title: "Field Coordinator",
-      items: hierarchyAccounts.filter((h) => h.role === "FC"),
-    },
-    {
-      role: "MD",
-      title: "Merchandiser",
-      items: hierarchyAccounts.filter((h) => h.role === "MD"),
-    },
-    {
-      role: "MDPS",
-      title: "MD Product Specialist",
-      items: hierarchyAccounts.filter((h) => h.role === "MDPS"),
-    },
-    {
-      role: "Salesman",
-      title: "Sales Representative",
-      items: hierarchyAccounts.filter((h) => h.role === "Salesman"),
-    },
-    {
-      role: "TS",
-      title: "Territory Sales",
-      items: hierarchyAccounts.filter((h) => h.role === "TS"),
-    },
-    {
-      role: "KAM",
-      title: "Key Account Manager",
-      items: hierarchyAccounts.filter((h) => h.role === "KAM"),
-    },
-    {
-      role: "ALL",
-      title: "Master Administrator",
-      items: hierarchyAccounts.filter((h) => h.role === "ALL"),
-    },
-  ];
 
   return (
     <div className="login-page-container">
@@ -103,7 +62,7 @@ export function LoginPage({ onLoginSuccess }: LoginPageProps) {
           </div>
           <h1>Masuk ke Sistem</h1>
           <p className="login-subtitle">
-            Gunakan username dan password yang telah didaftarkan oleh Admin Divisi atau Master.
+            Masuk dengan akun Administrator atau langsung sesuai role operasional (FC, MD, MDPS, Salesman, TS, KAM).
           </p>
         </div>
 
@@ -125,7 +84,7 @@ export function LoginPage({ onLoginSuccess }: LoginPageProps) {
                   type="text"
                   value={loginUsername}
                   onChange={(e) => setLoginUsername(e.target.value)}
-                  placeholder="Contoh: fc_user / md_admin"
+                  placeholder="Contoh: administrator / fc / md / mdps / salesman"
                   required
                   autoFocus
                 />
@@ -173,69 +132,75 @@ export function LoginPage({ onLoginSuccess }: LoginPageProps) {
             )}
           </button>
 
-          {/* Quick Accounts Helper Grouped By Role */}
+          {/* Quick Accounts Helper — 7 Direct Roles */}
           <div className="quick-accounts-card" style={{ marginTop: "24px" }}>
             <div className="quick-accounts-head">
               <KeyRound size={15} className="text-muted" />
-              <strong>Pilih Akun Contoh (1 Akun = 1 Role & Status Tetap):</strong>
+              <strong>Pilih Akun Langsung per Role (Password: 123):</strong>
             </div>
 
-            <div style={{ display: "flex", flexDirection: "column", gap: "10px", marginTop: "8px" }}>
-              {groupedAccounts.map((group) => (
-                <div
-                  key={group.role}
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    padding: "6px 10px",
-                    background: "#ffffff",
-                    borderRadius: "8px",
-                    border: "1px solid #e2e8f0",
-                    flexWrap: "wrap",
-                    gap: "6px",
-                  }}
-                >
-                  <div style={{ fontSize: "11.5px", fontWeight: 700, color: "#334155" }}>
-                    {group.role} <span style={{ fontWeight: 400, color: "#64748b" }}>({group.title})</span>
-                  </div>
+            <div style={{ display: "flex", flexDirection: "column", gap: "8px", marginTop: "10px" }}>
+              {hierarchyAccounts.map((item) => {
+                const isSelected = loginUsername.toLowerCase() === item.username.toLowerCase();
+                const isAdmin = item.level === "master";
+                const meta = divisionMeta[item.role];
 
-                  <div style={{ display: "flex", gap: "6px" }}>
-                    {group.items.map((item) => {
-                      const isSelected = loginUsername.toLowerCase() === item.username.toLowerCase();
-                      const isAdmin = item.level === "admin" || item.level === "master";
-
-                      return (
-                        <button
-                          type="button"
-                          key={item.username}
-                          className="quick-chip-btn"
-                          style={
-                            isSelected
-                              ? { borderColor: "#2563eb", background: "#eff6ff" }
-                              : {}
-                          }
-                          onClick={() => handleFillQuickAccount(item)}
-                          title={`${item.name} (${item.position})`}
-                        >
-                          {isAdmin ? <Shield size={12} className="text-primary" /> : <UserCheck size={12} className="text-muted" />}
-                          <strong>{item.username}</strong>
-                          <span style={{ fontSize: "10px", textTransform: "uppercase", color: isAdmin ? "#2563eb" : "#64748b" }}>
-                            {item.level}
+                return (
+                  <button
+                    type="button"
+                    key={item.username}
+                    onClick={() => handleFillQuickAccount(item)}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      padding: "8px 12px",
+                      background: isSelected ? "#eff6ff" : "#ffffff",
+                      borderRadius: "8px",
+                      border: `1px solid ${isSelected ? "#2563eb" : "#e2e8f0"}`,
+                      cursor: "pointer",
+                      textAlign: "left",
+                      gap: "8px",
+                      width: "100%",
+                    }}
+                    title={`${item.name} (${item.position})`}
+                  >
+                    <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                      {isAdmin ? (
+                        <Shield size={15} className="text-primary" />
+                      ) : (
+                        <UserCheck size={15} className="text-muted" />
+                      )}
+                      <div>
+                        <div style={{ fontSize: "12.5px", fontWeight: 700, color: isAdmin ? "#1d4ed8" : "#1e293b" }}>
+                          {isAdmin ? "Administrator" : item.role}{" "}
+                          <span style={{ fontWeight: 400, color: "#64748b", fontSize: "11.5px" }}>
+                            — {meta?.name || item.position}
                           </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              ))}
+                        </div>
+                      </div>
+                    </div>
+
+                    <span
+                      className="quick-chip-btn"
+                      style={
+                        isSelected
+                          ? { borderColor: "#2563eb", background: "#dbeafe", color: "#1d4ed8" }
+                          : {}
+                      }
+                    >
+                      <strong>@{item.username}</strong>
+                    </span>
+                  </button>
+                );
+              })}
             </div>
 
             <small
               className="muted-text"
               style={{ display: "block", marginTop: "12px", fontSize: "11px", textAlign: "center" }}
             >
-              *Setiap akun di atas memiliki password default: <code>123</code>. Tidak ada registrasi publik; akun baru dibuat sesuai hierarki di panel internal.
+              *Pengelolaan akun & pengaturan sistem sepenuhnya berada di <strong>Administrator</strong>.
             </small>
           </div>
         </form>

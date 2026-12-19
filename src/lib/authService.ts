@@ -29,9 +29,9 @@ export const divisionMeta: Record<
   { name: string; tag: string; description: string; color: string }
 > = {
   ALL: {
-    name: "Master Administrator",
-    tag: "MASTER",
-    description: "Seluruh divisi operasional & manajemen nasional",
+    name: "Administrator",
+    tag: "ADMINISTRATOR",
+    description: "Kendali penuh seluruh modul, akun manpower, master data & pengaturan",
     color: "#4f46e5",
   },
   FC: {
@@ -47,7 +47,7 @@ export const divisionMeta: Record<
     color: "#059669",
   },
   MDPS: {
-    name: "Merchandiser Product Specialist",
+    name: "MD Product Specialist",
     tag: "MDPS",
     description: "Spesialis display & edukasi produk modern outlet",
     color: "#0891b2",
@@ -97,153 +97,91 @@ export async function verifyPassword(
   storedHashOrPlain: string
 ): Promise<boolean> {
   if (!storedHashOrPlain) return false;
-  // Cek kecocokan jika database masih menyimpan plain text
   if (inputPassword.trim() === storedHashOrPlain.trim()) return true;
-  // Verifikasi hash SHA-256
   const inputHashed = await hashPassword(inputPassword);
   return inputHashed.toLowerCase() === storedHashOrPlain.trim().toLowerCase();
 }
 
 /**
- * DAFTAR RESMI 13 AKUN HIERARKI (1 AKUN = 1 ROLE & 1 STATUS TETAP)
+ * DAFTAR RESMI 7 AKUN LANGSUNG PER ROLE (ADMINISTRATOR + 6 ROLE OPERASIONAL)
  */
 export const hierarchyAccounts = [
-  // 1. Master Administrator
   {
-    username: "master_admin",
+    username: "administrator",
+    aliases: ["admin", "master_admin", "master.all"],
     altCode: "master.all",
     pass: "123",
     role: "ALL" as OperationalRole,
     level: "master" as AccountLevel,
-    name: "Siti Firdaus (Master)",
+    name: "Administrator",
     area: "Nasional",
-    position: "Master Administrator",
-  },
-  // 2. Field Coordinator (FC)
-  {
-    username: "fc_admin",
-    altCode: "admin.fc",
-    pass: "123",
-    role: "FC" as OperationalRole,
-    level: "admin" as AccountLevel,
-    name: "Admin Koordinator FC",
-    area: "East Java Bali Nusra",
-    position: "Admin Divisi FC",
+    position: "Administrator",
   },
   {
-    username: "fc_user",
+    username: "fc",
+    aliases: ["fc_user", "field.coordinator"],
     altCode: "field.coordinator",
     pass: "123",
     role: "FC" as OperationalRole,
     level: "user" as AccountLevel,
     name: "Siti Firdaus",
     area: "East Java Bali Nusra",
-    position: "Field Coordinator Lapangan",
-  },
-  // 3. Merchandiser (MD)
-  {
-    username: "md_admin",
-    altCode: "admin.md",
-    pass: "123",
-    role: "MD" as OperationalRole,
-    level: "admin" as AccountLevel,
-    name: "Admin Merchandiser",
-    area: "Surabaya",
-    position: "Admin Divisi MD",
+    position: "Field Coordinator",
   },
   {
-    username: "md_user",
+    username: "md",
+    aliases: ["md_user", "gskmd320"],
     altCode: "GSKMD320",
     pass: "123",
     role: "MD" as OperationalRole,
     level: "user" as AccountLevel,
     name: "Muhamad Faizal Kako Djata",
     area: "Denpasar",
-    position: "Merchandiser Lapangan",
-  },
-  // 4. MD Product Specialist (MDPS)
-  {
-    username: "mdps_admin",
-    altCode: "admin.mdps",
-    pass: "123",
-    role: "MDPS" as OperationalRole,
-    level: "admin" as AccountLevel,
-    name: "Admin MDPS",
-    area: "Surabaya",
-    position: "Admin Divisi MDPS",
+    position: "Merchandiser",
   },
   {
-    username: "mdps_user",
+    username: "mdps",
+    aliases: ["mdps_user", "gskmd342"],
     altCode: "GSKMD342",
     pass: "123",
     role: "MDPS" as OperationalRole,
     level: "user" as AccountLevel,
     name: "Sindy Ayu Rahmawati",
     area: "Surabaya",
-    position: "MD Product Specialist Lapangan",
-  },
-  // 5. Sales Representative (Salesman)
-  {
-    username: "sales_admin",
-    altCode: "admin.sales",
-    pass: "123",
-    role: "Salesman" as OperationalRole,
-    level: "admin" as AccountLevel,
-    name: "Admin Salesman",
-    area: "Surabaya",
-    position: "Admin Divisi Sales",
+    position: "MD Product Specialist",
   },
   {
-    username: "sales_user",
+    username: "salesman",
+    aliases: ["sales_user", "sales", "34q4001"],
     altCode: "34Q4001",
     pass: "123",
     role: "Salesman" as OperationalRole,
     level: "user" as AccountLevel,
     name: "Mochamad Hanif Aziz",
     area: "Surabaya",
-    position: "Sales Representative Lapangan",
-  },
-  // 6. Territory Sales (TS)
-  {
-    username: "ts_admin",
-    altCode: "admin.ts",
-    pass: "123",
-    role: "TS" as OperationalRole,
-    level: "admin" as AccountLevel,
-    name: "Admin Territory Sales",
-    area: "Surabaya",
-    position: "Admin Divisi TS",
+    position: "Sales Representative",
   },
   {
-    username: "ts_user",
+    username: "ts",
+    aliases: ["ts_user", "ts1"],
     altCode: "TS1",
     pass: "123",
     role: "TS" as OperationalRole,
     level: "user" as AccountLevel,
     name: "TS Surabaya & Sekitar",
     area: "Surabaya",
-    position: "Territory Sales Lapangan",
-  },
-  // 7. Key Account Manager (KAM)
-  {
-    username: "kam_admin",
-    altCode: "admin.kam",
-    pass: "123",
-    role: "KAM" as OperationalRole,
-    level: "admin" as AccountLevel,
-    name: "Admin Key Account Manager",
-    area: "Nasional",
-    position: "Admin Divisi KAM",
+    position: "Territory Sales",
   },
   {
-    username: "kam_user",
+    username: "kam",
+    aliases: ["kam_user", "kam1"],
     altCode: "KAM1",
     pass: "123",
     role: "KAM" as OperationalRole,
     level: "user" as AccountLevel,
     name: "Bayu Maki (NAM)",
     area: "Nasional",
-    position: "National Account Manager Lapangan",
+    position: "Key Account Manager",
   },
 ];
 
@@ -251,7 +189,13 @@ export function getSession(): DemoAccount | null {
   try {
     const raw = localStorage.getItem(AUTH_STORAGE_KEY);
     if (raw) {
-      return JSON.parse(raw);
+      const parsed = JSON.parse(raw) as DemoAccount;
+      // Bersihkan sesi lama bertipe 'admin' per divisi yang sudah disederhanakan
+      if (parsed.level === "admin") {
+        localStorage.removeItem(AUTH_STORAGE_KEY);
+        return null;
+      }
+      return parsed;
     }
   } catch (_) {}
   return null;
@@ -271,7 +215,6 @@ export function clearSession(): void {
 
 /**
  * LOGIN DENGAN USERNAME & PASSWORD MURNI SESUAI IDENTITAS DATABASE
- * Memverifikasi hash cryptographic SHA-256
  */
 export async function loginWithCredentials(
   usernameInput: string,
@@ -284,15 +227,15 @@ export async function loginWithCredentials(
     throw new Error("Silakan masukkan username dan password!");
   }
 
-  // Cari apakah input username cocok dengan alias akun hierarki
   const mappedHierarchy = hierarchyAccounts.find(
     (h) =>
       h.username.toLowerCase() === usernameClean ||
-      h.altCode.toLowerCase() === usernameClean
+      h.altCode.toLowerCase() === usernameClean ||
+      h.aliases.includes(usernameClean)
   );
 
   const lookupCodes = mappedHierarchy
-    ? [mappedHierarchy.username, mappedHierarchy.altCode]
+    ? Array.from(new Set([usernameClean, mappedHierarchy.username, mappedHierarchy.altCode]))
     : [usernameClean];
 
   // 1. Cari data murni di database Supabase
@@ -300,7 +243,6 @@ export async function loginWithCredentials(
     try {
       let data: any = null;
 
-      // Coba query kolom username dan user_code
       for (const code of lookupCodes) {
         const res = await supabase
           .from("profiles")
@@ -315,7 +257,6 @@ export async function loginWithCredentials(
       }
 
       if (data) {
-        // Validasi password terenkripsi / hash SHA-256
         if (data.password) {
           const isMatch = await verifyPassword(passwordClean, data.password);
           if (!isMatch) {
@@ -323,8 +264,11 @@ export async function loginWithCredentials(
           }
         }
 
-        const role = (data.operational_role as OperationalRole) || mappedHierarchy?.role || "FC";
-        const level = (data.account_level as AccountLevel) || mappedHierarchy?.level || "user";
+        const isMaster = data.account_level === "master";
+        const level: AccountLevel = isMaster ? "master" : "user";
+        const role: OperationalRole = isMaster
+          ? "ALL"
+          : ((data.operational_role as OperationalRole) || mappedHierarchy?.role || "FC");
         const initials = (data.full_name || usernameClean)
           .split(" ")
           .map((p: string) => p[0])
@@ -335,22 +279,18 @@ export async function loginWithCredentials(
         const account: DemoAccount = {
           id: data.id || `user-${usernameClean}`,
           code: data.user_code || usernameClean,
-          username: mappedHierarchy?.username || data.username || data.user_code || usernameClean,
+          username: data.username || mappedHierarchy?.username || data.user_code || usernameClean,
           password: data.password || passwordClean,
           name: data.full_name || usernameClean,
           initials,
           level,
           role,
-          division: data.division_code || role,
+          division: isMaster ? "Administrator" : (data.division_code || role),
           area: data.area_code || "Surabaya",
           position:
             data.position ||
-            (level === "master"
-              ? "Master Administrator"
-              : level === "admin"
-              ? `Admin Divisi ${role}`
-              : `Manpower ${role} Lapangan`),
-          phone: data.phone || "083854377989",
+            (isMaster ? "Administrator" : divisionMeta[role]?.name || role),
+          phone: data.phone || "",
           gender: (data.gender as any) || "Laki-laki",
           address: data.address || `Area ${role}`,
           mapsUrl: data.maps_url || "https://maps.google.com/?q=-7.2575,112.7521",
@@ -368,7 +308,7 @@ export async function loginWithCredentials(
     }
   }
 
-  // 2. Fallback ke akun hierarki jika Supabase offline / belum tersinkron
+  // 2. Fallback ke akun default jika Supabase offline
   if (mappedHierarchy) {
     if (mappedHierarchy.pass !== passwordClean) {
       throw new Error("Password salah! (Password default: 123)");
@@ -390,7 +330,7 @@ export async function loginWithCredentials(
       initials,
       level: mappedHierarchy.level,
       role: mappedHierarchy.role,
-      division: mappedHierarchy.role,
+      division: mappedHierarchy.level === "master" ? "Administrator" : mappedHierarchy.role,
       area: mappedHierarchy.area,
       position: mappedHierarchy.position,
       phone: "083854377989",
@@ -405,41 +345,23 @@ export async function loginWithCredentials(
   }
 
   throw new Error(
-    `Akun "${usernameClean}" tidak terdaftar! Hubungi Admin Divisi atau Master untuk pembuatan akun.`
+    `Akun "${usernameClean}" tidak terdaftar! Hubungi Administrator untuk pembuatan akun.`
   );
 }
 
 /**
- * CEK HAK AKSES PEMBUATAN AKUN SESUAI HIERARKI
+ * CEK HAK AKSES PEMBUATAN AKUN — HANYA ADMINISTRATOR
  */
 export function canRegisterAccount(
-  creator: DemoAccount,
-  targetDivision: OperationalRole,
-  targetLevel: AccountLevel
+  creator: DemoAccount
 ): { allowed: boolean; reason?: string } {
   if (creator.level === "master") {
     return { allowed: true };
   }
 
-  if (creator.level === "admin") {
-    if (targetLevel === "admin" || targetLevel === "master") {
-      return {
-        allowed: false,
-        reason: "Admin divisi tidak dapat membuat akun Admin lain atau Master. Hanya Master yang memiliki hak akses ini.",
-      };
-    }
-    if (targetDivision !== creator.role) {
-      return {
-        allowed: false,
-        reason: `Admin divisi ${creator.role} hanya dapat membuat akun User untuk divisi ${creator.role}.`,
-      };
-    }
-    return { allowed: true };
-  }
-
   return {
     allowed: false,
-    reason: "User lapangan tidak memiliki izin untuk mendaftarkan akun baru.",
+    reason: "Hanya Administrator yang memiliki izin untuk membuat atau mengelola akun.",
   };
 }
 
@@ -454,17 +376,22 @@ export async function registerNewAccount(params: RegisterParams): Promise<DemoAc
   if (!passwordClean) throw new Error("Password tidak boleh kosong!");
   if (!params.fullName.trim()) throw new Error("Nama lengkap harus diisi!");
 
-  // Validasi hierarki jika ada akun pembuat
   if (params.creatorAccount) {
-    const check = canRegisterAccount(
-      params.creatorAccount,
-      params.division,
-      params.level
-    );
+    const check = canRegisterAccount(params.creatorAccount);
     if (!check.allowed) {
       throw new Error(check.reason);
     }
   }
+
+  const isMaster = params.level === "master" || params.division === "ALL";
+  const finalLevel: AccountLevel = isMaster ? "master" : "user";
+  const finalRole: OperationalRole = isMaster ? "ALL" : params.division;
+  const dbOperationalRole = isMaster ? "FC" : params.division;
+  const dbDivisionCode = isMaster
+    ? "FC"
+    : params.division === "Salesman"
+    ? "SALES"
+    : params.division;
 
   const initials =
     params.fullName
@@ -477,18 +404,13 @@ export async function registerNewAccount(params: RegisterParams): Promise<DemoAc
 
   const position =
     params.position ||
-    (params.level === "admin"
-      ? `Admin Divisi ${params.division}`
-      : `${divisionMeta[params.division]?.name || params.division} Lapangan`);
+    (isMaster ? "Administrator" : divisionMeta[finalRole]?.name || finalRole);
 
   let newId = typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : undefined;
-
-  // Hash password sebelum disimpan
   const hashedPassword = await hashPassword(passwordClean);
 
   if (isSupabaseConfigured && supabase) {
     try {
-      // Cek apakah user_code atau username sudah ada
       const { data: existing } = await supabase
         .from("profiles")
         .select("id")
@@ -504,14 +426,14 @@ export async function registerNewAccount(params: RegisterParams): Promise<DemoAc
         username: usernameClean,
         password: hashedPassword,
         full_name: params.fullName.trim(),
-        operational_role: params.division,
-        division_code: params.division === "Salesman" ? "SALES" : params.division,
-        account_level: params.level,
+        operational_role: dbOperationalRole,
+        division_code: dbDivisionCode,
+        account_level: finalLevel,
         position,
-        area_code: params.area || "Surabaya",
+        area_code: params.area || (isMaster ? "Nasional" : "Surabaya"),
         phone: params.phone || "",
         gender: "Laki-laki",
-        address: `Basecamp ${params.division} - ${params.area || "Surabaya"}`,
+        address: `Basecamp ${isMaster ? "Administrator" : finalRole} - ${params.area || "Surabaya"}`,
         maps_url: "https://maps.google.com/?q=-7.2575,112.7521",
         join_date: new Date().toISOString().split("T")[0],
       };
@@ -525,38 +447,33 @@ export async function registerNewAccount(params: RegisterParams): Promise<DemoAc
         .single();
 
       if (error) {
-        console.warn("Supabase register warning:", error.message);
+        throw new Error(error.message);
       } else if (inserted) {
         newId = inserted.id;
       }
     } catch (err: any) {
-      if (err.message && err.message.includes("sudah digunakan")) {
-        throw err;
-      }
-      console.warn("Supabase register error:", err);
+      if (err.message) throw err;
     }
   }
 
-  const newAccount: DemoAccount = {
+  return {
     id: newId || `user-${usernameClean}`,
     code: usernameClean,
     username: usernameClean,
     password: hashedPassword,
     name: params.fullName.trim(),
     initials,
-    level: params.level,
-    role: params.division,
-    division: params.division,
-    area: params.area || "Surabaya",
+    level: finalLevel,
+    role: finalRole,
+    division: isMaster ? "Administrator" : finalRole,
+    area: params.area || (isMaster ? "Nasional" : "Surabaya"),
     position,
     phone: params.phone || "",
     gender: "Laki-laki",
     joinDate: new Date().toLocaleDateString("id-ID"),
-    address: `Basecamp ${params.division} - ${params.area || "Surabaya"}`,
+    address: `Basecamp ${isMaster ? "Administrator" : finalRole} - ${params.area || "Surabaya"}`,
     mapsUrl: "https://maps.google.com/?q=-7.2575,112.7521",
   };
-
-  return newAccount;
 }
 
 /**
@@ -572,13 +489,12 @@ export async function fetchAllAccounts(): Promise<DemoAccount[]> {
 
       if (!error && data && data.length > 0) {
         return data.map((d: any) => {
-          const matched = hierarchyAccounts.find(
-            (h) => h.altCode === d.user_code || h.username === d.user_code || h.username === d.username
-          );
-
-          const username = d.username || matched?.username || d.user_code;
-          const role = (d.operational_role as OperationalRole) || matched?.role || "FC";
-          const level = (d.account_level as AccountLevel) || matched?.level || "user";
+          const isMaster = d.account_level === "master";
+          const level: AccountLevel = isMaster ? "master" : "user";
+          const role: OperationalRole = isMaster
+            ? "ALL"
+            : ((d.operational_role as OperationalRole) || "FC");
+          const username = d.username || d.user_code;
 
           return {
             id: d.id || d.user_code,
@@ -594,10 +510,10 @@ export async function fetchAllAccounts(): Promise<DemoAccount[]> {
               .toUpperCase(),
             level,
             role,
-            division: d.division_code || role,
+            division: isMaster ? "Administrator" : (d.division_code || role),
             area: d.area_code || "Surabaya",
             phone: d.phone || "",
-            position: d.position || (level === "admin" ? `Admin ${role}` : `${role} Lapangan`),
+            position: d.position || (isMaster ? "Administrator" : divisionMeta[role]?.name || role),
             gender: d.gender || "Laki-laki",
             address: d.address || "",
             mapsUrl: d.maps_url || "",
@@ -610,7 +526,6 @@ export async function fetchAllAccounts(): Promise<DemoAccount[]> {
     }
   }
 
-  // Fallback
   return hierarchyAccounts.map((h) => ({
     id: `${h.username}-id`,
     code: h.altCode,
@@ -620,7 +535,7 @@ export async function fetchAllAccounts(): Promise<DemoAccount[]> {
     initials: h.name.split(" ").map((p) => p[0]).slice(0, 2).join("").toUpperCase(),
     level: h.level,
     role: h.role,
-    division: h.role,
+    division: h.level === "master" ? "Administrator" : h.role,
     area: h.area,
     position: h.position,
     phone: "083854377989",
@@ -631,10 +546,10 @@ export async function fetchAllAccounts(): Promise<DemoAccount[]> {
 }
 
 /**
- * UPDATE KREDENSIAL / PASSWORD AKUN DI SUPABASE (DENGAN ENKRIPSI HASH)
+ * UPDATE KREDENSIAL / PASSWORD / ROLE AKUN DI SUPABASE
  */
 export async function updateAccountCredentials(
-  userId: string,
+  _userId: string,
   userCode: string,
   newPassword: string,
   newRole?: OperationalRole,
@@ -644,11 +559,20 @@ export async function updateAccountCredentials(
 
   try {
     const updateObj: any = {};
-    if (newPassword) {
+    if (newPassword && newPassword.trim()) {
       updateObj.password = await hashPassword(newPassword);
     }
-    if (newRole) updateObj.operational_role = newRole;
-    if (newLevel) updateObj.account_level = newLevel;
+    if (newLevel === "master" || newRole === "ALL") {
+      updateObj.account_level = "master";
+      updateObj.operational_role = "FC";
+      updateObj.division_code = "FC";
+      updateObj.position = "Administrator";
+    } else if (newRole) {
+      updateObj.account_level = "user";
+      updateObj.operational_role = newRole;
+      updateObj.division_code = newRole === "Salesman" ? "SALES" : newRole;
+      updateObj.position = divisionMeta[newRole]?.name || newRole;
+    }
 
     const { error } = await supabase
       .from("profiles")

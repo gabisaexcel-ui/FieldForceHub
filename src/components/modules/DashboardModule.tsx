@@ -12,9 +12,9 @@ import {
   Users,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { rawManpowerMaster } from "../../data/mockData";
 import { canReviewOperational, scopeLabel } from "../../lib/access";
 import { fetchTodayAttendance, type LiveAttendanceItem } from "../../lib/attendanceService";
+import { fetchAllAccounts } from "../../lib/authService";
 import { fetchExpenses, getCashAdvance } from "../../lib/expenseService";
 import { computeLeaveBalance, fetchLeaveRequests } from "../../lib/leaveService";
 import { fetchProgramItems } from "../../lib/programTrackerService";
@@ -46,11 +46,17 @@ export function DashboardModule({
   onNavigate?: (key: ModuleKey) => void;
 }) {
   const isSupervisor = canReviewOperational(account) || account.role === "TS" || account.role === "KAM";
-  const [filterPeriod, setFilterPeriod] = useState("Sep-2026");
+  const currentPeriodLabel = useMemo(
+    () =>
+      new Date().toLocaleDateString("id-ID", { month: "short", year: "numeric" }).replace(" ", "-"),
+    []
+  );
+  const [filterPeriod, setFilterPeriod] = useState(currentPeriodLabel);
   const [areaFilter, setAreaFilter] = useState("ALL");
   const [roleFilter, setRoleFilter] = useState("ALL");
   const [filterDropdown, setFilterDropdown] = useState(false);
 
+  const [manpowerList, setManpowerList] = useState<DemoAccount[]>([]);
   const [todayAttendance, setTodayAttendance] = useState<LiveAttendanceItem[]>([]);
   const [leaves, setLeaves] = useState<LeaveRequest[]>([]);
   const [skps, setSkps] = useState<SkpDocument[]>([]);
@@ -60,7 +66,8 @@ export function DashboardModule({
   const [cashAdvance, setCashAdvance] = useState<number>(2000000);
 
   const loadAll = useCallback(async () => {
-    const [att, lv, sk, ex, pr, vi] = await Promise.all([
+    const [accs, att, lv, sk, ex, pr, vi] = await Promise.all([
+      fetchAllAccounts(),
       fetchTodayAttendance(),
       fetchLeaveRequests(),
       fetchSkpDocuments(),
@@ -68,6 +75,7 @@ export function DashboardModule({
       fetchProgramItems(),
       fetchViolations(),
     ]);
+    setManpowerList(accs);
     setTodayAttendance(att);
     setLeaves(lv);
     setSkps(sk);
@@ -89,17 +97,17 @@ export function DashboardModule({
   }, [loadAll]);
 
   const areasList = useMemo(
-    () => Array.from(new Set(rawManpowerMaster.map((m) => m.area).filter(Boolean))).sort(),
-    []
+    () => Array.from(new Set(manpowerList.map((m) => m.area).filter(Boolean))).sort(),
+    [manpowerList]
   );
 
   const filteredManpower = useMemo(() => {
-    return rawManpowerMaster.filter((m) => {
+    return manpowerList.filter((m) => {
       const okArea = areaFilter === "ALL" || m.area.toLowerCase().includes(areaFilter.toLowerCase());
       const okRole = roleFilter === "ALL" || m.role === roleFilter;
       return okArea && okRole;
     });
-  }, [areaFilter, roleFilter]);
+  }, [manpowerList, areaFilter, roleFilter]);
 
   const filteredAttendance = useMemo(() => {
     return todayAttendance.filter((a) => {
@@ -240,7 +248,9 @@ export function DashboardModule({
             </button>
             {filterDropdown && (
               <div className="filter-dropdown-menu">
-                {["Sep-2026", "Okt-2026", "Nov-2026"].map((p) => (
+                {[currentPeriodLabel, "Okt-2026", "Nov-2026", "Des-2026"].filter(
+                  (v, i, arr) => arr.indexOf(v) === i
+                ).map((p) => (
                   <button
                     key={p}
                     className={`filter-dropdown-item ${filterPeriod === p ? "active" : ""}`}
@@ -442,23 +452,29 @@ export function DashboardModule({
               <span>Status</span>
               <span>Waktu / Area</span>
             </div>
-            {recentFeed.map((act, idx) => (
-              <div className="act-data-row" key={`${act.name}-${idx}`}>
-                <div className="act-user-col">
-                  <div className={`avatar-circle mini ${act.tone}`}>{act.initials}</div>
-                  <div className="act-user-text">
-                    <strong>{act.name}</strong>
-                    <small>{act.action}</small>
+            {recentFeed.length === 0 ? (
+              <div className="muted-text" style={{ padding: "24px 12px", textAlign: "center", fontSize: 13 }}>
+                Belum ada aktivitas operasional. Mulai coba dari Presensi, Cuti & Izin, SKP, Program Tracker, atau Expenses.
+              </div>
+            ) : (
+              recentFeed.map((act, idx) => (
+                <div className="act-data-row" key={`${act.name}-${idx}`}>
+                  <div className="act-user-col">
+                    <div className={`avatar-circle mini ${act.tone}`}>{act.initials}</div>
+                    <div className="act-user-text">
+                      <strong>{act.name}</strong>
+                      <small>{act.action}</small>
+                    </div>
+                  </div>
+                  <div className="act-status-col">
+                    <span className={`status-pill ${act.tone}`}>{act.status}</span>
+                  </div>
+                  <div className="act-time-col">
+                    <time>{act.time}</time>
                   </div>
                 </div>
-                <div className="act-status-col">
-                  <span className={`status-pill ${act.tone}`}>{act.status}</span>
-                </div>
-                <div className="act-time-col">
-                  <time>{act.time}</time>
-                </div>
-              </div>
-            ))}
+              ))
+            )}
           </div>
         </article>
 

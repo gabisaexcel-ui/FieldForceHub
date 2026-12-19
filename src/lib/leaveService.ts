@@ -1,4 +1,3 @@
-import { initialLeaveRequests } from "../data/mockData";
 import { logAudit, pushNotification } from "./notificationService";
 import { isSupabaseConfigured, supabase } from "./supabase";
 import type { DemoAccount, LeaveRequest, LeaveType, OperationalRole, RequestStatus } from "../types";
@@ -24,40 +23,47 @@ export async function fetchLeaveRequests(): Promise<LeaveRequest[]> {
         .from("leave_requests")
         .select("*")
         .order("created_at", { ascending: false });
-      if (!error && data && data.length > 0) {
-        const mapped: LeaveRequest[] = data.map((d: any) => ({
-          id: d.request_number || d.id,
-          employee: d.employee_name || d.user_code || "Manpower",
-          userCode: d.user_code || undefined,
-          role: (d.user_role as OperationalRole) || "MD",
-          area: d.area_code || "Surabaya",
-          type: (d.request_type as LeaveType) || "annual_leave",
-          typeLabel: TYPE_LABELS[(d.request_type as LeaveType) || "annual_leave"] || "Cuti",
-          dates:
-            d.start_date && d.end_date
+      if (!error && data) {
+        const mapped: LeaveRequest[] = data.map((d: any) => {
+          const rType = (d.request_type as LeaveType) || "annual_leave";
+          const datesLabel =
+            rType === "off_swap" && d.start_date && d.swap_target_date
+              ? `Off ${d.start_date} → ${d.swap_target_date}`
+              : d.start_date && d.end_date
               ? d.start_date === d.end_date
                 ? d.start_date
                 : `${d.start_date} s/d ${d.end_date}`
-              : d.start_date || "-",
-          startDate: d.start_date || undefined,
-          endDate: d.end_date || undefined,
-          swapTargetDate: d.swap_target_date || undefined,
-          days: Number(d.days || 1),
-          reason: d.reason || "",
-          status: (d.status_label as RequestStatus) || mapDbStatus(d.status),
-          updatedAt: d.updated_at ? new Date(d.updated_at).toLocaleString("id-ID") : "Baru saja",
-          evidenceUrl: d.evidence_path || undefined,
-          evidenceKey: d.evidence_path || undefined,
-          fcSignature: d.fc_signature_path || undefined,
-          hoSignatureUploaded: Boolean(d.ho_signed_document_path),
-          hoSignedFileKey: d.ho_signed_document_path || undefined,
-          balanceDeducted: Boolean(d.leave_balance_deducted),
-        }));
+              : d.start_date || "-";
+          return {
+            id: d.request_number || d.id,
+            employee: d.employee_name || d.user_code || "Manpower",
+            userCode: d.user_code || undefined,
+            role: (d.user_role as OperationalRole) || "MD",
+            area: d.area_code || "Surabaya",
+            type: rType,
+            typeLabel: TYPE_LABELS[rType] || "Cuti",
+            dates: datesLabel,
+            startDate: d.start_date || undefined,
+            endDate: d.end_date || undefined,
+            swapOriginalDate: rType === "off_swap" ? d.start_date || undefined : undefined,
+            swapTargetDate: d.swap_target_date || undefined,
+            days: Number(d.days || 1),
+            reason: d.reason || "",
+            status: (d.status_label as RequestStatus) || mapDbStatus(d.status),
+            updatedAt: d.updated_at ? new Date(d.updated_at).toLocaleString("id-ID") : "Baru saja",
+            evidenceUrl: d.evidence_path || undefined,
+            evidenceKey: d.evidence_path || undefined,
+            fcSignature: d.fc_signature_path || undefined,
+            hoSignatureUploaded: Boolean(d.ho_signed_document_path),
+            hoSignedFileKey: d.ho_signed_document_path || undefined,
+            balanceDeducted: Boolean(d.leave_balance_deducted),
+          };
+        });
         localStorage.setItem(LEAVE_STORAGE_KEY, JSON.stringify(mapped));
         return mapped;
       }
-    } catch {
-      // fallback
+    } catch (err) {
+      console.warn("fetchLeaveRequests error:", err);
     }
   }
 
@@ -67,8 +73,7 @@ export async function fetchLeaveRequests(): Promise<LeaveRequest[]> {
   } catch {
     // ignore
   }
-  localStorage.setItem(LEAVE_STORAGE_KEY, JSON.stringify(initialLeaveRequests));
-  return initialLeaveRequests;
+  return [];
 }
 
 function mapDbStatus(dbStatus: string): RequestStatus {
@@ -113,8 +118,8 @@ export function computeLeaveBalance(
   employeeName: string,
   userCode: string | undefined,
   requests: LeaveRequest[],
-  refYear = 2026,
-  refMonth = 9
+  refYear = new Date().getFullYear(),
+  refMonth = new Date().getMonth() + 1
 ) {
   const annualQuota = 12;
   const carryOver = refMonth <= 3 ? 2 : 0; // Carry-over valid s/d Maret
@@ -224,6 +229,17 @@ export async function createLeaveRequest(
       ? payload.startDate
       : `${payload.startDate} s/d ${payload.endDate}`;
 
+  const todayIso = new Date().toISOString().split("T")[0];
+  const safeStartDate =
+    payload.type === "off_swap"
+      ? payload.swapOriginalDate || todayIso
+      : payload.startDate || todayIso;
+  const rawEndDate =
+    payload.type === "off_swap"
+      ? payload.swapOriginalDate || todayIso
+      : payload.endDate || safeStartDate;
+  const safeEndDate = rawEndDate < safeStartDate ? safeStartDate : rawEndDate;
+
   const newReq: LeaveRequest = {
     id: newId,
     employee: account.name,
@@ -233,10 +249,10 @@ export async function createLeaveRequest(
     type: payload.type,
     typeLabel: TYPE_LABELS[payload.type],
     dates: dateLabel,
-    startDate: payload.startDate || payload.swapOriginalDate || new Date().toISOString().split("T")[0],
-    endDate: payload.endDate || payload.swapTargetDate || payload.startDate || new Date().toISOString().split("T")[0],
-    swapOriginalDate: payload.swapOriginalDate,
-    swapTargetDate: payload.swapTargetDate,
+    startDate: safeStartDate,
+    endDate: safeEndDate,
+    swapOriginalDate: payload.type === "off_swap" ? payload.swapOriginalDate : undefined,
+    swapTargetDate: payload.type === "off_swap" ? payload.swapTargetDate : undefined,
     days: Math.max(1, Number(payload.days) || 1),
     reason: payload.reason.trim(),
     status: initialStatus,
@@ -253,7 +269,7 @@ export async function createLeaveRequest(
   localStorage.setItem(LEAVE_STORAGE_KEY, JSON.stringify(next));
 
   if (isSupabaseConfigured && supabase) {
-    void supabase
+    const { error: insertErr } = await supabase
       .from("leave_requests")
       .insert({
         request_number: newReq.id,
@@ -261,8 +277,8 @@ export async function createLeaveRequest(
         employee_name: newReq.employee,
         user_role: newReq.role,
         request_type: newReq.type,
-        start_date: newReq.startDate,
-        end_date: newReq.endDate,
+        start_date: safeStartDate,
+        end_date: safeEndDate,
         swap_target_date: newReq.swapTargetDate || null,
         days: newReq.days,
         reason: newReq.reason,
@@ -272,8 +288,10 @@ export async function createLeaveRequest(
         fc_signature_path: newReq.fcSignature || null,
         division_code: newReq.role,
         area_code: newReq.area,
-      })
-      .then(() => undefined, () => undefined);
+      });
+    if (insertErr) {
+      console.warn("Supabase leave insert error:", insertErr.message);
+    }
   }
 
   pushNotification({

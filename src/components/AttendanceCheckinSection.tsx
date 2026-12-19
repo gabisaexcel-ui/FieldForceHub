@@ -181,8 +181,9 @@ const DEFAULT_AREA_COORDINATES: Record<string, { lat: number; lng: number }> = {
   const computedStatus = computeAttendanceStatus(liveCheckInTimeStr, settings);
 
   // Filter cakupan presensi:
-  // - Level user (manpower lapangan): HANYA melihat presensi miliknya sendiri
-  // - Level admin/master: default melihat presensi miliknya sendiri, dengan opsi tombol toggle melihat semua manpower
+  // - Administrator & FC: bisa melihat presensi sendiri atau toggle melihat semua manpower
+  // - Role lapangan lain (MD, MDPS, Salesman): hanya melihat presensi miliknya sendiri
+  const canViewAllAttendance = account.level === "master" || account.role === "FC";
   const [scopeFilter, setScopeFilter] = useState<"MY" | "ALL">("MY");
 
   const isCurrentUserRecord = useCallback(
@@ -205,12 +206,11 @@ const DEFAULT_AREA_COORDINATES: Record<string, { lat: number; lng: number }> = {
   }, [liveList, isCurrentUserRecord]);
 
   const displayedList = useMemo(() => {
-    // Manpower level user HANYA boleh melihat presensi miliknya sendiri
-    if (account.level === "user" || scopeFilter === "MY") {
+    if (!canViewAllAttendance || scopeFilter === "MY") {
       return myAttendanceList;
     }
     return liveList;
-  }, [account.level, scopeFilter, myAttendanceList, liveList]);
+  }, [canViewAllAttendance, scopeFilter, myAttendanceList, liveList]);
 
   // Muat foto thumbnail untuk tabel dari local storage
   useEffect(() => {
@@ -1112,20 +1112,20 @@ const DEFAULT_AREA_COORDINATES: Record<string, { lat: number; lng: number }> = {
         <div className="panel-top-row">
           <div>
             <h2 className="panel-title">
-              {account.level === "user" || scopeFilter === "MY"
+              {!canViewAllAttendance || scopeFilter === "MY"
                 ? `Data Presensi Saya Hari Ini (${workDate})`
                 : `Data Presensi Seluruh Manpower (${workDate})`}
             </h2>
             <p className="panel-subtext">
-              {account.level === "user" || scopeFilter === "MY"
+              {!canViewAllAttendance || scopeFilter === "MY"
                 ? `Daftar seluruh riwayat check-in kehadiran ${account.name} hari ini yang tersinkronisasi realtime dengan database Supabase.`
                 : `Daftar presensi seluruh manpower lapangan tersinkronisasi realtime dengan database Supabase.`}
             </p>
           </div>
 
           <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
-            {/* Opsi Tab Scope untuk Admin & Master */}
-            {account.level !== "user" && (
+            {/* Opsi Tab Scope untuk Administrator & FC */}
+            {canViewAllAttendance && (
               <div className="role-tabs-segmented" style={{ margin: 0 }}>
                 <button
                   type="button"
@@ -1145,7 +1145,7 @@ const DEFAULT_AREA_COORDINATES: Record<string, { lat: number; lng: number }> = {
             )}
 
             <span className="count-pill">
-              {account.level === "user" || scopeFilter === "MY"
+              {!canViewAllAttendance || scopeFilter === "MY"
                 ? `${displayedList.length} Waktu Check-In Terdata`
                 : `${displayedList.length} Manpower Terdata`}
             </span>
@@ -1185,7 +1185,7 @@ const DEFAULT_AREA_COORDINATES: Record<string, { lat: number; lng: number }> = {
                     <div className="empty-attendance-box">
                       <Clock size={28} className="text-muted" />
                       <p>
-                        {account.level === "user" || scopeFilter === "MY"
+                        {!canViewAllAttendance || scopeFilter === "MY"
                           ? `Anda (${account.name}) belum memiliki data presensi untuk tanggal ${workDate} di database Supabase.`
                           : `Belum ada data presensi untuk tanggal ${workDate} di database Supabase.`}
                       </p>

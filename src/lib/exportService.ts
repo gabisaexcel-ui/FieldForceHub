@@ -57,7 +57,10 @@ function buildAttendanceSheetRows(rows: MonthlyAttendanceRecord[], totalDays = 3
     r.area,
     r.role === "MD" ? "Merchandiser" : r.role === "MDPS" ? "SPG" : r.role,
     r.email || "",
-    ...Array.from({ length: totalDays }, (_, i) => r.days[i + 1] || ""),
+    ...Array.from({ length: totalDays }, (_, i) => {
+      const val = r.days[i + 1];
+      return !val || val === "-" ? "" : val;
+    }),
     r.hk,
     r.drc,
     r.cuti,

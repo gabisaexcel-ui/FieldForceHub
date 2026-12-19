@@ -7,7 +7,7 @@ import { Sidebar } from "./components/Sidebar";
 import { Topbar } from "./components/Topbar";
 import { navigation } from "./data/navigation";
 import { useRealtimeSync } from "./hooks/useRealtimeSync";
-import { visibleModules } from "./lib/access";
+import { roleBadgeLabel, visibleModules } from "./lib/access";
 import {
   clearSession,
   getSession,
@@ -39,7 +39,7 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
-  // Parse path: /:division or /:division/:module
+  // Parse path: /:prefix or /:prefix/:module (admin untuk Administrator, atau FC/MD/MDPS/Salesman/TS/KAM)
   const { currentDivision, currentModule } = useMemo(() => {
     const rawSegments = location.pathname.split("/").filter(Boolean);
     const defaultRole = account?.role || "FC";
@@ -49,6 +49,12 @@ export default function App() {
     }
 
     const first = rawSegments[0];
+    if (first.toLowerCase() === "admin" || first.toLowerCase() === "all") {
+      const second = rawSegments[1] as ModuleKey | undefined;
+      const mod = second && validModules.includes(second) ? second : "dashboard";
+      return { currentDivision: "ALL" as OperationalRole, currentModule: mod };
+    }
+
     const matchedDiv = operationalDivisions.find(
       (d) => d.toLowerCase() === first.toLowerCase()
     );
@@ -94,27 +100,25 @@ export default function App() {
     }
   }, [account, location.pathname, navigate]);
 
-  // Jika sudah login tapi buka /login atau root '/', arahkan ke /:division
+  const baseRouteFor = (acc: DemoAccount) =>
+    acc.level === "master" ? "/admin" : `/${acc.role}`;
+
+  // Jika sudah login tapi buka /login atau root '/', arahkan ke rute akun
   useEffect(() => {
     if (account) {
       if (location.pathname === "/" || location.pathname === "/login") {
-        navigate(`/${account.role}`, { replace: true });
+        navigate(baseRouteFor(account), { replace: true });
       }
     }
   }, [account, location.pathname, navigate]);
 
-  // Sinkronisasi rute divisi jika user mengetik URL divisi lain (misal /MD atau /FC)
+  // Jangan ubah role akun Administrator; untuk role operasional pastikan URL sesuai role akunnya
   useEffect(() => {
-    if (account && currentDivision !== account.role) {
-      const updated: DemoAccount = {
-        ...account,
-        role: currentDivision,
-        division: currentDivision,
-      };
-      setAccount(updated);
-      saveSession(updated);
+    if (account && account.level !== "master" && currentDivision !== "ALL" && currentDivision !== account.role) {
+      const target = activeModule === "dashboard" ? `/${account.role}` : `/${account.role}/${activeModule}`;
+      navigate(target, { replace: true });
     }
-  }, [currentDivision, account]);
+  }, [currentDivision, account, activeModule, navigate]);
 
   // Sinkronisasi data profil dari Supabase saat akun berubah
   useEffect(() => {
@@ -153,26 +157,27 @@ export default function App() {
     return () => window.clearTimeout(timeout);
   }, [toast]);
 
-  // Validasi hak akses modul yang diizinkan untuk divisi & level ini
+  // Validasi hak akses modul yang diizinkan untuk role ini
   useEffect(() => {
     if (!account) return;
     const allowed = visibleModules(account);
     if (!allowed.includes(activeModule)) {
-      navigate(`/${account.role}`, { replace: true });
+      navigate(baseRouteFor(account), { replace: true });
     }
   }, [account, activeModule, navigate]);
 
-  // Navigasi dengan prefix divisi URL (cth: /FC/attendance atau /MD/programs)
+  // Navigasi dengan prefix role URL (cth: /admin/users, /FC/attendance, /MD/programs)
   const navigateTo = (key: ModuleKey) => {
     if (!account) return;
-    const target = key === "dashboard" ? `/${account.role}` : `/${account.role}/${key}`;
+    const base = baseRouteFor(account);
+    const target = key === "dashboard" ? base : `${base}/${key}`;
     navigate(target);
   };
 
   const handleLoginSuccess = (newAccount: DemoAccount, divisionPath: string) => {
     setAccount(newAccount);
     navigate(divisionPath, { replace: true });
-    setToast(`Selamat datang, ${newAccount.name} (${newAccount.role} • ${newAccount.level.toUpperCase()})!`);
+    setToast(`Selamat datang, ${newAccount.name} (${roleBadgeLabel(newAccount)})!`);
   };
 
   const handleLogout = () => {

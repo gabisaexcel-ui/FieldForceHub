@@ -30,7 +30,7 @@ export function SellOutModule({
   const [areaFilter, setAreaFilter] = useState("ALL");
   const [modalOpen, setModalOpen] = useState(false);
 
-  const [periodKey, setPeriodKey] = useState("2026-09");
+  const [periodKey, setPeriodKey] = useState(() => new Date().toISOString().slice(0, 7));
   const [area, setArea] = useState(account.area || "Surabaya");
   const [storeName, setStoreName] = useState("");
   const [selectedSkuId, setSelectedSkuId] = useState("SKU-001");
@@ -267,29 +267,37 @@ export function SellOutModule({
               </tr>
             </thead>
             <tbody>
-              {filtered.map((r) => {
-                const k = `${r.periodKey}|${r.storeName.toLowerCase()}|${r.itemName.toLowerCase()}`;
-                const isDup = duplicateKeys.has(k);
-                return (
-                  <tr key={r.id}>
-                    <td><strong>{r.periodKey}</strong></td>
-                    <td>{r.area}</td>
-                    <td><strong>{r.storeName}</strong></td>
-                    <td className="muted-text">{r.barcode || r.skuId || "—"}</td>
-                    <td>{r.itemName}</td>
-                    <td><strong>{r.qty}</strong></td>
-                    <td><strong>{currency.format(r.valueAmount)}</strong></td>
-                    <td>
-                      <small className="muted-text">{r.sourceFile || r.uploadedBy}</small>
-                      {isDup && (
-                        <div className="text-coral" style={{ fontSize: 11, display: "flex", alignItems: "center", gap: 4 }}>
-                          <AlertTriangle size={12} /> Potensi Duplikat
-                        </div>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
+              {filtered.length === 0 ? (
+                <tr>
+                  <td colSpan={8} style={{ textAlign: "center", padding: 28 }} className="muted-text">
+                    Belum ada data sell out. Klik <strong>"Upload Excel/CSV Sell Out"</strong> atau <strong>"Input Sell Out"</strong> untuk mulai.
+                  </td>
+                </tr>
+              ) : (
+                filtered.map((r) => {
+                  const k = `${r.periodKey}|${r.storeName.toLowerCase()}|${r.itemName.toLowerCase()}`;
+                  const isDup = duplicateKeys.has(k);
+                  return (
+                    <tr key={r.id}>
+                      <td><strong>{r.periodKey}</strong></td>
+                      <td>{r.area}</td>
+                      <td><strong>{r.storeName}</strong></td>
+                      <td className="muted-text">{r.barcode || r.skuId || "—"}</td>
+                      <td>{r.itemName}</td>
+                      <td><strong>{r.qty}</strong></td>
+                      <td><strong>{currency.format(r.valueAmount)}</strong></td>
+                      <td>
+                        <small className="muted-text">{r.sourceFile || r.uploadedBy}</small>
+                        {isDup && (
+                          <div className="text-coral" style={{ fontSize: 11, display: "flex", alignItems: "center", gap: 4 }}>
+                            <AlertTriangle size={12} /> Potensi Duplikat
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
             </tbody>
           </table>
         </div>
