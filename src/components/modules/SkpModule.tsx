@@ -441,7 +441,8 @@ export function SkpModule({
             (direct.startsWith("data:") ||
               direct.startsWith("http://") ||
               direct.startsWith("https://") ||
-              direct.startsWith("blob:"))
+              direct.startsWith("blob:") ||
+              direct.startsWith("/api/media/"))
           ) {
             resolved = direct;
           } else if (direct) {
@@ -1052,7 +1053,8 @@ export function SkpModule({
       if (
         file.key.startsWith("data:") ||
         file.key.startsWith("http://") ||
-        file.key.startsWith("https://")
+        file.key.startsWith("https://") ||
+        file.key.startsWith("/api/media/")
       ) {
         src = file.key;
       } else {
@@ -1103,12 +1105,13 @@ export function SkpModule({
         `${reportTarget?.doc.skpNumber || "skp"}_${i}`,
         ext
       );
-      await saveMediaLocally(key, dataUrl, file.name);
+      const savedUrl = await saveMediaLocally(key, dataUrl, file.name);
+      const isR2Url = savedUrl.startsWith("/api/media/");
       added.push({
         id: `proof-${Date.now()}-${i}-${Math.floor(Math.random() * 1000)}`,
-        key,
+        key: isR2Url ? savedUrl : key,
         name: file.name,
-        dataUrl,
+        dataUrl: isR2Url ? savedUrl : dataUrl,
         uploadedAt: new Date().toISOString(),
         isExisting: false,
       });

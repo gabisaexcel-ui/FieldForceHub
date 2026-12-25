@@ -163,7 +163,10 @@ function getItemPhotoFiles(item?: ProgramTrackerItem | null): ProgramTrackerPhot
     id: `photo-${idx}`,
     key: k,
     name: item.photos[idx] || `Foto_${idx + 1}.jpg`,
-    dataUrl: k.startsWith("data:") || k.startsWith("http") ? k : undefined,
+    dataUrl:
+      k.startsWith("data:") || k.startsWith("http") || k.startsWith("/api/media/")
+        ? k
+        : undefined,
   }));
 }
 
@@ -347,7 +350,8 @@ export function ProgramsModule({
             (direct.startsWith("data:") ||
               direct.startsWith("http://") ||
               direct.startsWith("https://") ||
-              direct.startsWith("blob:"))
+              direct.startsWith("blob:") ||
+              direct.startsWith("/api/media/"))
           ) {
             url = direct;
           } else if (direct) {
@@ -840,12 +844,13 @@ export function ProgramsModule({
         const dataUrl = await fileToDataUrl(file, true);
         const ext = file.name.split(".").pop() || "jpg";
         const key = generateMediaKey("program-photos", `${account.code || "user"}_${i}`, ext);
-        await saveMediaLocally(key, dataUrl, file.name);
+        const savedUrl = await saveMediaLocally(key, dataUrl, file.name);
+        const isR2Url = savedUrl.startsWith("/api/media/");
         added.push({
           id: `photo-${Date.now()}-${i}-${Math.floor(Math.random() * 1000)}`,
-          key,
+          key: isR2Url ? savedUrl : key,
           name: file.name,
-          dataUrl,
+          dataUrl: isR2Url ? savedUrl : dataUrl,
           uploadedAt: new Date().toISOString(),
           isExisting: false,
         });
@@ -861,7 +866,9 @@ export function ProgramsModule({
     let src = photo.dataUrl || null;
     if (!src && photo.key) {
       src =
-        photo.key.startsWith("data:") || photo.key.startsWith("http")
+        photo.key.startsWith("data:") ||
+        photo.key.startsWith("http") ||
+        photo.key.startsWith("/api/media/")
           ? photo.key
           : await getMediaLocally(photo.key);
     }

@@ -2,7 +2,11 @@ import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 import JSZip from "jszip";
 import * as XLSX from "xlsx";
-import { getMediaLocally } from "./mediaStorageService";
+import {
+  fetchMediaAsDataUrl,
+  getMediaLocally,
+  getR2MediaUrl,
+} from "./mediaStorageService";
 import type {
   ExpenseClaim,
   HolidayItem,
@@ -70,18 +74,58 @@ function dataUrlToBinary(dataUrl: string): { bytes: Uint8Array; ext: string } | 
   }
 }
 
+async function fetchUrlToBinary(url: string): Promise<{ bytes: Uint8Array; ext: string } | null> {
+  try {
+    const res = await fetch(url);
+    if (!res.ok) return null;
+    const ct = (res.headers.get("content-type") || "").toLowerCase();
+    const ext =
+      ct.includes("pdf")
+        ? "pdf"
+        : ct.includes("png")
+        ? "png"
+        : ct.includes("jpeg") || ct.includes("jpg")
+        ? "jpg"
+        : ct.includes("webp")
+        ? "webp"
+        : url.split("?")[0].split(".").pop()?.toLowerCase() || "jpg";
+    const buf = await res.arrayBuffer();
+    return { bytes: new Uint8Array(buf), ext };
+  } catch {
+    return null;
+  }
+}
+
 async function resolveMediaBinary(
   directDataUrl?: string,
   storageKey?: string
 ): Promise<{ bytes: Uint8Array; ext: string } | null> {
-  if (directDataUrl && directDataUrl.startsWith("data:")) {
-    const parsed = dataUrlToBinary(directDataUrl);
-    if (parsed) return parsed;
+  if (directDataUrl) {
+    if (directDataUrl.startsWith("data:")) {
+      const parsed = dataUrlToBinary(directDataUrl);
+      if (parsed) return parsed;
+    } else if (
+      directDataUrl.startsWith("/api/media/") ||
+      directDataUrl.startsWith("http://") ||
+      directDataUrl.startsWith("https://")
+    ) {
+      const fetched = await fetchUrlToBinary(directDataUrl);
+      if (fetched) return fetched;
+    }
   }
   if (storageKey) {
     const localUrl = await getMediaLocally(storageKey);
-    if (localUrl && localUrl.startsWith("data:")) {
-      return dataUrlToBinary(localUrl);
+    if (localUrl) {
+      if (localUrl.startsWith("data:")) {
+        return dataUrlToBinary(localUrl);
+      }
+      if (
+        localUrl.startsWith("/api/media/") ||
+        localUrl.startsWith("http://") ||
+        localUrl.startsWith("https://")
+      ) {
+        return fetchUrlToBinary(localUrl);
+      }
     }
   }
   return null;
@@ -224,6 +268,25 @@ function applyPdfHeaderFooter(doc: jsPDF, meta: PdfHeaderMeta) {
 }
 
 export function downloadDataUrlFile(dataUrl: string, fileName: string) {
+  if (
+    dataUrl.startsWith("/api/media/") ||
+    dataUrl.startsWith("http://") ||
+    dataUrl.startsWith("https://")
+  ) {
+    void fetch(dataUrl)
+      .then((res) => (res.ok ? res.blob() : null))
+      .then((blob) => {
+        if (blob) {
+          triggerDownload(blob, fileName || "dokumen");
+        } else {
+          window.open(dataUrl, "_blank", "noopener,noreferrer");
+        }
+      })
+      .catch(() => {
+        window.open(dataUrl, "_blank", "noopener,noreferrer");
+      });
+    return;
+  }
   const a = document.createElement("a");
   a.href = dataUrl;
   a.download = fileName || "dokumen";
@@ -1841,6 +1904,10 @@ function buildProgramTrackerWorkbook(items: ProgramTrackerItem[], includeZipPath
           const safeName = sanitizeZipSegment(p.name, `Foto_${i + 1}.jpg`);
           return `${cityFolder}/${storeFolder}/${datePrefix}_${ownerFolder}/${safeName}`;
         }
+        const r2Abs = getR2MediaUrl(p.key, true);
+        if (r2Abs) {
+          return r2Abs;
+        }
         if (p.key && (p.key.startsWith("http://") || p.key.startsWith("https://"))) {
           return p.key;
         }
@@ -1913,12 +1980,7 @@ export async function downloadProgramTrackerZip(
 
     for (let i = 0; i < photoList.length; i += 1) {
       const p = photoList[i];
-      const resolved =
-        p.dataUrl ||
-        (p.key && (p.key.startsWith("data:") || p.key.startsWith("http"))
-          ? p.key
-          : await getMediaLocally(p.key));
-      const binary = resolved ? dataUrlToBinary(resolved) : null;
+      const binary = await resolveMediaBinary(p.dataUrl, p.key);
       if (binary) {
         const cleanBase = sanitizeZipSegment(
           (p.name || `Foto_${i + 1}`).replace(/\.[^.]+$/, ""),
@@ -2067,7 +2129,7 @@ export async function generatePersonalExpensePdfBlob(
   for (let i = 0; i < userClaims.length; i++) {
     const c = userClaims[i];
     const key = c.receiptKey || c.receiptPhoto;
-    const dataUrl = await getMediaLocally(key);
+    const dataUrl = await fetchMediaAsDataUrl(key);
     if (dataUrl && dataUrl.startsWith("data:image/")) {
       if (!hasReceiptImage) {
         if (cursorY > 215) {

@@ -6,6 +6,8 @@
  * =========================================================================
  */
 
+import { getR2MediaUrl, uploadMediaToR2 } from "./mediaStorageService";
+
 const DB_NAME = "fieldforce_hub_storage";
 const DB_VERSION = 1;
 const STORE_NAME = "attendance_selfies";
@@ -66,21 +68,28 @@ export async function saveSelfieLocally(key: string, dataUrl: string): Promise<s
     console.warn("Gagal simpan selfie ke IndexedDB:", err);
   }
 
+  // Upload ke Cloudflare R2 Bucket melalui Worker API (lintas device)
+  const r2Url = await uploadMediaToR2(key, dataUrl);
+  if (r2Url) {
+    memoryCache.set(r2Url, dataUrl);
+  }
+
   return key;
 }
 
 /**
- * Mengambil data foto selfie dari penyimpanan lokal
+ * Mengambil data foto selfie dari penyimpanan lokal atau Cloudflare R2
  */
 export async function getSelfieLocally(key: string): Promise<string | null> {
   if (!key) return null;
 
-  // Jika key sudah berupa Data URL (base64) atau HTTP/Blob link, langsung gunakan
+  // Jika key sudah berupa Data URL (base64), R2 Worker URL, atau HTTP/Blob link, langsung gunakan
   if (
     key.startsWith("data:") ||
     key.startsWith("http://") ||
     key.startsWith("https://") ||
-    key.startsWith("blob:")
+    key.startsWith("blob:") ||
+    key.startsWith("/api/media/")
   ) {
     return key;
   }
@@ -115,6 +124,10 @@ export async function getSelfieLocally(key: string): Promise<string | null> {
   } catch (err) {
     console.warn("Gagal membaca selfie dari IndexedDB:", err);
   }
+
+  // Fallback lintas device/browser: ambil dari Cloudflare R2 via Worker
+  const r2Url = getR2MediaUrl(key, false);
+  if (r2Url) return r2Url;
 
   return null;
 }

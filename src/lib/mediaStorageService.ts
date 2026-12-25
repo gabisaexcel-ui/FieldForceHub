@@ -23,6 +23,114 @@ function openMediaDB(): Promise<IDBDatabase> {
   });
 }
 
+export function normalizeR2ObjectKey(rawKey?: string): string | null {
+  if (!rawKey) return null;
+  const trimmed = rawKey.trim();
+  if (!trimmed || trimmed.startsWith("data:") || trimmed.startsWith("blob:")) return null;
+
+  if (trimmed.startsWith("media://")) {
+    return trimmed.slice("media://".length).replace(/^\/+/, "");
+  }
+  if (trimmed.startsWith("r2://")) {
+    return trimmed.slice("r2://".length).replace(/^\/+/, "");
+  }
+  if (trimmed.startsWith("/api/media/")) {
+    return decodeURIComponent(trimmed.slice("/api/media/".length)).replace(/^\/+/, "");
+  }
+  try {
+    const u = new URL(trimmed);
+    if (u.pathname.startsWith("/api/media/")) {
+      return decodeURIComponent(u.pathname.slice("/api/media/".length)).replace(/^\/+/, "");
+    }
+  } catch {
+    // not a full URL
+  }
+  return null;
+}
+
+export function getR2MediaUrl(rawKey?: string, absolute = false): string | null {
+  const objectKey = normalizeR2ObjectKey(rawKey);
+  if (!objectKey) return null;
+  const encodedPath = objectKey
+    .split("/")
+    .map((seg) => encodeURIComponent(seg))
+    .join("/");
+  const relative = `/api/media/${encodedPath}`;
+  if (absolute && typeof window !== "undefined" && window.location?.origin) {
+    return `${window.location.origin}${relative}`;
+  }
+  return relative;
+}
+
+export function dataUrlToBlob(dataUrl: string): { blob: Blob; contentType: string } | null {
+  const match = dataUrl.match(/^data:([^;]+);base64,(.+)$/);
+  if (!match) return null;
+  try {
+    const contentType = match[1] || "application/octet-stream";
+    const binary = atob(match[2]);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return { blob: new Blob([bytes], { type: contentType }), contentType };
+  } catch {
+    return null;
+  }
+}
+
+export async function uploadMediaToR2(
+  rawKey: string,
+  dataUrl: string,
+  fileName?: string
+): Promise<string | null> {
+  if (typeof window === "undefined" || typeof fetch === "undefined") return null;
+  const r2Url = getR2MediaUrl(rawKey, false);
+  if (!r2Url) return null;
+
+  const parsed = dataUrlToBlob(dataUrl);
+  if (!parsed) return null;
+
+  try {
+    const headers: Record<string, string> = {
+      "Content-Type": parsed.contentType,
+    };
+    if (fileName) {
+      headers["X-File-Name"] = fileName.replace(/[^\x20-\x7E]/g, "_");
+    }
+
+    const res = await fetch(r2Url, {
+      method: "PUT",
+      headers,
+      body: parsed.blob,
+    });
+
+    if (!res.ok) {
+      console.warn(`Upload R2 gagal (${res.status}) untuk ${r2Url}`);
+      return null;
+    }
+
+    const json = (await res.json().catch(() => null)) as { ok?: boolean; url?: string } | null;
+    if (json?.ok && json.url) {
+      return json.url;
+    }
+    return r2Url;
+  } catch (err) {
+    console.warn("Gagal upload media ke Cloudflare R2, menggunakan fallback lokal:", err);
+    return null;
+  }
+}
+
+export async function deleteMediaFromR2(rawKey: string): Promise<void> {
+  if (typeof window === "undefined" || typeof fetch === "undefined") return;
+  const r2Url = getR2MediaUrl(rawKey, false);
+  if (!r2Url) return;
+  try {
+    await fetch(r2Url, { method: "DELETE" });
+  } catch {
+    // best-effort delete
+  }
+}
+
 export function generateMediaKey(folder: string, prefix: string, ext = "jpg"): string {
   const cleanPrefix = (prefix || "doc").replace(/[^a-zA-Z0-9_-]/g, "_");
   const cleanExt = ext.replace(/[^a-zA-Z0-9]/g, "") || "dat";
@@ -51,7 +159,7 @@ export async function saveMediaLocally(
   try {
     localStorage.setItem(`ff_media:${key}`, JSON.stringify({ dataUrl, fileName }));
   } catch {
-    // Ignore localStorage quota exceeded; IndexedDB handles large blobs
+    // Ignore localStorage quota exceeded; IndexedDB + R2 handle large blobs
   }
 
   try {
@@ -72,6 +180,13 @@ export async function saveMediaLocally(
     console.warn("Gagal simpan media ke IndexedDB:", err);
   }
 
+  // Upload langsung ke Cloudflare R2 Bucket melalui Worker API
+  const uploadedR2Url = await uploadMediaToR2(key, dataUrl, fileName);
+  if (uploadedR2Url) {
+    memoryMediaCache.set(uploadedR2Url, { dataUrl, fileName });
+    return uploadedR2Url;
+  }
+
   return key;
 }
 
@@ -81,7 +196,8 @@ export async function getMediaLocally(key?: string): Promise<string | null> {
     key.startsWith("data:") ||
     key.startsWith("http://") ||
     key.startsWith("https://") ||
-    key.startsWith("blob:")
+    key.startsWith("blob:") ||
+    key.startsWith("/api/media/")
   ) {
     return key;
   }
@@ -121,7 +237,32 @@ export async function getMediaLocally(key?: string): Promise<string | null> {
     console.warn("Gagal membaca media dari IndexedDB:", err);
   }
 
+  // Fallback lintas device/browser: ambil langsung dari Cloudflare R2 via Worker
+  const r2Url = getR2MediaUrl(key, false);
+  if (r2Url) return r2Url;
+
   return null;
+}
+
+export async function fetchMediaAsDataUrl(urlOrKey?: string): Promise<string | null> {
+  if (!urlOrKey) return null;
+  const resolved = await getMediaLocally(urlOrKey);
+  if (!resolved) return null;
+  if (resolved.startsWith("data:")) return resolved;
+
+  try {
+    const res = await fetch(resolved);
+    if (!res.ok) return null;
+    const blob = await res.blob();
+    return await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ""));
+      reader.onerror = () => reject(reader.error);
+      reader.readAsDataURL(blob);
+    });
+  } catch {
+    return null;
+  }
 }
 
 export async function deleteMediaLocally(key: string): Promise<void> {
@@ -142,4 +283,5 @@ export async function deleteMediaLocally(key: string): Promise<void> {
   } catch {
     // ignore
   }
+  await deleteMediaFromR2(key);
 }
