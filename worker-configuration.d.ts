@@ -7,9 +7,6 @@ interface __BaseEnv_Env {
 	VITE_SUPABASE_PUBLISHABLE_KEY: string;
 }
 declare namespace Cloudflare {
-	interface GlobalProps {
-		mainModule: typeof import("./worker/index");
-	}
 	interface Env extends __BaseEnv_Env {}
 }
 interface Env extends __BaseEnv_Env {}
