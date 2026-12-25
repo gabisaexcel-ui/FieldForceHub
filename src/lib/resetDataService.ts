@@ -10,6 +10,7 @@ const OPERATIONAL_STORAGE_KEYS = [
   "fieldforce:violations",
   "fieldforce:sellout_records",
   "fieldforce:holidays",
+  "fieldforce:weekly_off_schedules",
   "fieldforce:notifications",
   "fieldforce:audit_logs",
 ];

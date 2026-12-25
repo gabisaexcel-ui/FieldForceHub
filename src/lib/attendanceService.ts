@@ -8,6 +8,8 @@ export interface LiveAttendanceItem {
   role: string;
   area: string;
   checkIn: string;
+  checkInFull?: string;
+  checkInAt?: string;
   status: string;
   rawStatus?: string;
   note: string;
@@ -40,6 +42,7 @@ export interface AttendanceSettings {
   settingKey: string;
   settingName: string;
   workStartTime: string;
+  earlyCheckInMinutes: number; // H-menit sebelum jam masuk (misal 120 = H-2 jam, 0 = tanpa batas)
   safeGraceMinutes: number;
   alertThresholdMinutes: number;
   warningThresholdMinutes: number;
@@ -50,11 +53,105 @@ export const DEFAULT_ATTENDANCE_SETTINGS: AttendanceSettings = {
   settingKey: "DEFAULT",
   settingName: "Master Aturan Jam Masuk & Toleransi Lapangan",
   workStartTime: "08:00:00",
+  earlyCheckInMinutes: 120, // Default H-2 jam (buka mulai 06:00 WIB untuk jam masuk 08:00 WIB)
   safeGraceMinutes: 2,
   alertThresholdMinutes: 2,
   warningThresholdMinutes: 30,
   description: "Great (<= 08:00 WIB), Safe (<= 2 mnt), Alert (> 2 mnt), Warning (> 30 mnt)",
 };
+
+function parseEarlyMinutesFromDescription(desc?: string | null): {
+  earlyCheckInMinutes: number;
+  cleanDescription: string;
+} {
+  if (!desc) {
+    return {
+      earlyCheckInMinutes: DEFAULT_ATTENDANCE_SETTINGS.earlyCheckInMinutes,
+      cleanDescription: DEFAULT_ATTENDANCE_SETTINGS.description || "",
+    };
+  }
+  const trimmed = desc.trim();
+  if (trimmed.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed === "object" && "earlyCheckInMinutes" in parsed) {
+        const mins = Number(parsed.earlyCheckInMinutes);
+        return {
+          earlyCheckInMinutes: Number.isFinite(mins) && mins >= 0 ? mins : DEFAULT_ATTENDANCE_SETTINGS.earlyCheckInMinutes,
+          cleanDescription: typeof parsed.note === "string" ? parsed.note : "",
+        };
+      }
+    } catch {
+      // ignore non-JSON
+    }
+  }
+  return {
+    earlyCheckInMinutes: DEFAULT_ATTENDANCE_SETTINGS.earlyCheckInMinutes,
+    cleanDescription: desc,
+  };
+}
+
+export function formatMinutesAsTime(totalMinutes: number): string {
+  const normalized = ((totalMinutes % 1440) + 1440) % 1440;
+  const h = Math.floor(normalized / 60);
+  const m = normalized % 60;
+  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
+}
+
+export function formatEarlyWindowLabel(earlyMinutes: number): string {
+  if (!earlyMinutes || earlyMinutes <= 0) return "Tanpa batas (bebas)";
+  if (earlyMinutes % 60 === 0) {
+    return `H-${earlyMinutes / 60} jam (${earlyMinutes} mnt)`;
+  }
+  const hrs = Math.floor(earlyMinutes / 60);
+  const mins = earlyMinutes % 60;
+  return hrs > 0 ? `H-${hrs} jam ${mins} mnt` : `H-${mins} mnt`;
+}
+
+export function getEarlyCheckInWindowInfo(
+  timeStr: string,
+  settings: AttendanceSettings = DEFAULT_ATTENDANCE_SETTINGS
+): {
+  isTooEarly: boolean;
+  openTimeStr: string;
+  earlyCheckInMinutes: number;
+  minutesUntilOpen: number;
+} {
+  const earlyMins = Number(settings.earlyCheckInMinutes ?? DEFAULT_ATTENDANCE_SETTINGS.earlyCheckInMinutes);
+  const startParts = (settings.workStartTime || "08:00").split(":").map(Number);
+  const startMinutes = (startParts[0] || 8) * 60 + (startParts[1] || 0);
+
+  if (!Number.isFinite(earlyMins) || earlyMins <= 0) {
+    return {
+      isTooEarly: false,
+      openTimeStr: "00:00",
+      earlyCheckInMinutes: 0,
+      minutesUntilOpen: 0,
+    };
+  }
+
+  const openMinutes = Math.max(0, startMinutes - earlyMins);
+  const openTimeStr = formatMinutesAsTime(openMinutes);
+
+  const [h, m] = timeStr.split(":").map(Number);
+  const checkInMinutes = (h || 0) * 60 + (m || 0);
+
+  if (checkInMinutes < openMinutes) {
+    return {
+      isTooEarly: true,
+      openTimeStr,
+      earlyCheckInMinutes: earlyMins,
+      minutesUntilOpen: openMinutes - checkInMinutes,
+    };
+  }
+
+  return {
+    isTooEarly: false,
+    openTimeStr,
+    earlyCheckInMinutes: earlyMins,
+    minutesUntilOpen: 0,
+  };
+}
 
 export async function fetchAttendanceSettings(division?: string): Promise<AttendanceSettings> {
   if (!isSupabaseConfigured || !supabase) {
@@ -71,15 +168,17 @@ export async function fetchAttendanceSettings(division?: string): Promise<Attend
       .maybeSingle();
 
     if (!error && data) {
+      const parsedDesc = parseEarlyMinutesFromDescription(data.description);
       const s: AttendanceSettings = {
         id: data.id,
         settingKey: data.setting_key,
         settingName: data.setting_name || DEFAULT_ATTENDANCE_SETTINGS.settingName,
         workStartTime: data.work_start_time || "08:00:00",
+        earlyCheckInMinutes: parsedDesc.earlyCheckInMinutes,
         safeGraceMinutes: Number(data.safe_grace_minutes ?? 2),
         alertThresholdMinutes: Number(data.alert_threshold_minutes ?? 2),
         warningThresholdMinutes: Number(data.warning_threshold_minutes ?? 30),
-        description: data.description,
+        description: parsedDesc.cleanDescription,
       };
       saveLocalSettings(s);
       return s;
@@ -93,7 +192,16 @@ export async function fetchAttendanceSettings(division?: string): Promise<Attend
 function getLocalSettings(): AttendanceSettings | null {
   try {
     const raw = localStorage.getItem("fieldforce:attendance_settings");
-    if (raw) return JSON.parse(raw);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return {
+        ...DEFAULT_ATTENDANCE_SETTINGS,
+        ...parsed,
+        earlyCheckInMinutes: Number(
+          parsed?.earlyCheckInMinutes ?? DEFAULT_ATTENDANCE_SETTINGS.earlyCheckInMinutes
+        ),
+      };
+    }
   } catch (_) {}
   return null;
 }
@@ -170,6 +278,89 @@ const statusMap: Record<string, string> = {
   sick: "Sakit",
 };
 
+function formatTimeParts(iso?: string | null): { hhmm: string; hhmmss: string } {
+  if (!iso) return { hhmm: "—", hhmmss: "—" };
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return { hhmm: "—", hhmmss: "—" };
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  const ss = String(d.getSeconds()).padStart(2, "0");
+  return { hhmm: `${hh}:${mm}`, hhmmss: `${hh}:${mm}:${ss}` };
+}
+
+function mapAttendanceDbRow(item: any): LiveAttendanceItem {
+  const isoTs = item.check_in_at || item.created_at || undefined;
+  const { hhmm, hhmmss } = formatTimeParts(isoTs);
+  return {
+    id: item.id,
+    userId: item.user_id,
+    name: item.user_name || "Manpower",
+    role: item.user_role || "MD",
+    area: item.area_code || "Surabaya",
+    checkIn: hhmm,
+    checkInFull: hhmmss,
+    checkInAt: isoTs,
+    status: statusMap[item.status?.toLowerCase()] || item.status || "Great",
+    rawStatus: item.status?.toLowerCase() || "great",
+    note: item.notes || "Presensi GPS",
+    userCode: item.user_code,
+    selfiePath: item.selfie_path,
+    latitude: item.latitude != null ? Number(item.latitude) : undefined,
+    longitude: item.longitude != null ? Number(item.longitude) : undefined,
+    workDate: item.work_date,
+    divisionCode: item.division_code,
+  };
+}
+
+/**
+ * Bandingkan 2 record presensi dari TERBARU/TERBESAR ke TERLAMA/TERKECIL
+ * secara presisi sampai ke detik dan milidetik (checkInAt).
+ */
+export function compareAttendanceDesc(a: LiveAttendanceItem, b: LiveAttendanceItem): number {
+  const dateDiff = (b.workDate || "").localeCompare(a.workDate || "");
+  if (dateDiff !== 0) return dateDiff;
+
+  const tsA = a.checkInAt ? new Date(a.checkInAt).getTime() : NaN;
+  const tsB = b.checkInAt ? new Date(b.checkInAt).getTime() : NaN;
+  if (!Number.isNaN(tsA) && !Number.isNaN(tsB) && tsA !== tsB) {
+    return tsB - tsA;
+  }
+
+  const timeA = (a.checkInFull || a.checkIn || "").replace(/\./g, ":");
+  const timeB = (b.checkInFull || b.checkIn || "").replace(/\./g, ":");
+  return timeB.localeCompare(timeA);
+}
+
+/**
+ * Cek apakah baris presensi ini merupakan hasil Adjustment Absensi yang disetujui FC.
+ */
+export function isAdjustmentAttendanceRecord(item: LiveAttendanceItem): boolean {
+  return /^\[(Koreksi\s+)?Adjustment\s+/i.test((item.note || "").trim());
+}
+
+/**
+ * Cek apakah baris check-in asli ini sudah dikoreksi oleh Adjustment Absensi di tanggal & orang yang sama.
+ * History asli tetap dipertahankan untuk audit trail, tetapi tidak dihitung dobel di status efektif Dashboard.
+ */
+export function isSupersededByAdjustment(
+  item: LiveAttendanceItem,
+  allRecords: LiveAttendanceItem[]
+): boolean {
+  if (isAdjustmentAttendanceRecord(item)) return false;
+  if (!item.workDate) return false;
+
+  const iCode = (item.userCode || "").trim().toLowerCase();
+  const iName = (item.name || "").trim().toLowerCase();
+
+  return allRecords.some((other) => {
+    if (other === item || other.workDate !== item.workDate) return false;
+    if (!isAdjustmentAttendanceRecord(other)) return false;
+    const oCode = (other.userCode || "").trim().toLowerCase();
+    const oName = (other.name || "").trim().toLowerCase();
+    return (iCode && oCode && iCode === oCode) || (iName && oName && iName === oName);
+  });
+}
+
 /**
  * READ (R) - Mengambil data presensi hari ini murni dari database Supabase
  */
@@ -178,7 +369,7 @@ export async function fetchTodayAttendance(targetDate?: string): Promise<LiveAtt
 
   if (!isSupabaseConfigured || !supabase) {
     // Fallback ambil dari cache lokal jika supabase belum ada
-    return getLocalAttendanceRecords(queryDate);
+    return getLocalAttendanceRecords(queryDate).sort(compareAttendanceDesc);
   }
 
   try {
@@ -186,40 +377,16 @@ export async function fetchTodayAttendance(targetDate?: string): Promise<LiveAtt
       .from("attendance_records")
       .select("*")
       .eq("work_date", queryDate)
-      .order("check_in_at", { ascending: false });
+      .order("check_in_at", { ascending: false })
+      .order("created_at", { ascending: false });
 
     if (error) {
       console.warn("fetchTodayAttendance Supabase query error:", error.message);
-      return getLocalAttendanceRecords(queryDate);
+      return getLocalAttendanceRecords(queryDate).sort(compareAttendanceDesc);
     }
 
     // Jika Supabase berhasil query (walau data kosong []), gunakan data Supabase sebagai sumber kebenaran utama
-    const mapped: LiveAttendanceItem[] = (data || []).map((item) => {
-      const timeStr = item.check_in_at
-        ? new Date(item.check_in_at).toLocaleTimeString("id-ID", {
-            hour: "2-digit",
-            minute: "2-digit",
-          })
-        : "—";
-
-      return {
-        id: item.id,
-        userId: item.user_id,
-        name: item.user_name || "Manpower",
-        role: item.user_role || "MD",
-        area: item.area_code || "Surabaya",
-        checkIn: timeStr,
-        status: statusMap[item.status?.toLowerCase()] || item.status || "Great",
-        rawStatus: item.status?.toLowerCase() || "great",
-        note: item.notes || "Presensi GPS",
-        userCode: item.user_code,
-        selfiePath: item.selfie_path,
-        latitude: item.latitude != null ? Number(item.latitude) : undefined,
-        longitude: item.longitude != null ? Number(item.longitude) : undefined,
-        workDate: item.work_date,
-        divisionCode: item.division_code,
-      };
-    });
+    const mapped: LiveAttendanceItem[] = (data || []).map(mapAttendanceDbRow).sort(compareAttendanceDesc);
 
     // Sinkronkan cache lokal dengan data Supabase
     try {
@@ -229,7 +396,7 @@ export async function fetchTodayAttendance(targetDate?: string): Promise<LiveAtt
     return mapped;
   } catch (err) {
     console.warn("fetchTodayAttendance exception:", err);
-    return getLocalAttendanceRecords(queryDate);
+    return getLocalAttendanceRecords(queryDate).sort(compareAttendanceDesc);
   }
 }
 
@@ -262,34 +429,12 @@ export async function fetchMonthlyAttendance(yearMonth: string): Promise<LiveAtt
         .select("*")
         .gte("work_date", startDate)
         .lte("work_date", endDate)
-        .order("work_date", { ascending: true });
+        .order("work_date", { ascending: false })
+        .order("check_in_at", { ascending: false })
+        .order("created_at", { ascending: false });
 
       if (!error && data) {
-        return data.map((item) => {
-          const timeStr = item.check_in_at
-            ? new Date(item.check_in_at).toLocaleTimeString("id-ID", {
-                hour: "2-digit",
-                minute: "2-digit",
-              })
-            : "—";
-          return {
-            id: item.id,
-            userId: item.user_id,
-            name: item.user_name || "Manpower",
-            role: item.user_role || "MD",
-            area: item.area_code || "Surabaya",
-            checkIn: timeStr,
-            status: statusMap[item.status?.toLowerCase()] || item.status || "Great",
-            rawStatus: item.status?.toLowerCase() || "great",
-            note: item.notes || "Presensi GPS",
-            userCode: item.user_code,
-            selfiePath: item.selfie_path,
-            latitude: item.latitude != null ? Number(item.latitude) : undefined,
-            longitude: item.longitude != null ? Number(item.longitude) : undefined,
-            workDate: item.work_date,
-            divisionCode: item.division_code,
-          };
-        });
+        return data.map(mapAttendanceDbRow).sort(compareAttendanceDesc);
       }
     } catch (err) {
       console.warn("fetchMonthlyAttendance exception:", err);
@@ -302,7 +447,53 @@ export async function fetchMonthlyAttendance(yearMonth: string): Promise<LiveAtt
     const dateKey = `${year}-${String(month).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
     localItems.push(...getLocalAttendanceRecords(dateKey));
   }
-  return localItems;
+  return localItems.sort(compareAttendanceDesc);
+}
+
+/**
+ * READ (R) - Mengambil data presensi berdasarkan rentang tanggal (startDate s/d endDate, format YYYY-MM-DD)
+ */
+export async function fetchAttendanceByDateRange(
+  startDate: string,
+  endDate: string
+): Promise<LiveAttendanceItem[]> {
+  const safeStart = startDate || new Date().toISOString().split("T")[0];
+  const safeEnd = endDate && endDate >= safeStart ? endDate : safeStart;
+
+  if (isSupabaseConfigured && supabase) {
+    try {
+      const { data, error } = await supabase
+        .from("attendance_records")
+        .select("*")
+        .gte("work_date", safeStart)
+        .lte("work_date", safeEnd)
+        .order("work_date", { ascending: false })
+        .order("check_in_at", { ascending: false })
+        .order("created_at", { ascending: false });
+
+      if (!error && data) {
+        return data.map(mapAttendanceDbRow).sort(compareAttendanceDesc);
+      }
+    } catch (err) {
+      console.warn("fetchAttendanceByDateRange exception:", err);
+    }
+  }
+
+  // Fallback kumpulkan dari cache localStorage untuk rentang tanggal
+  const localItems: LiveAttendanceItem[] = [];
+  const start = new Date(`${safeStart}T00:00:00`);
+  const end = new Date(`${safeEnd}T00:00:00`);
+  const cur = new Date(start);
+  let guard = 0;
+  while (cur <= end && guard < 400) {
+    const y = cur.getFullYear();
+    const m = String(cur.getMonth() + 1).padStart(2, "0");
+    const d = String(cur.getDate()).padStart(2, "0");
+    localItems.push(...getLocalAttendanceRecords(`${y}-${m}-${d}`));
+    cur.setDate(cur.getDate() + 1);
+    guard += 1;
+  }
+  return localItems.sort(compareAttendanceDesc);
 }
 
 /**
@@ -417,10 +608,7 @@ export async function submitAttendance(
     }
   }
 
-  const timeStr = new Date(checkInAtIso).toLocaleTimeString("id-ID", {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  const { hhmm: timeStr, hhmmss: timeFullStr } = formatTimeParts(checkInAtIso);
 
   const userCode = options?.userCode || account.code || account.id;
   const userName = options?.userName || account.name;
@@ -575,6 +763,8 @@ export async function submitAttendance(
     role: userRole,
     area: areaCode,
     checkIn: timeStr,
+    checkInFull: timeFullStr,
+    checkInAt: checkInAtIso,
     status: statusMap[statusRaw] || "Great",
     rawStatus: statusRaw,
     note: notesText,

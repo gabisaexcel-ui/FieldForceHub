@@ -1,5 +1,6 @@
 import { AlertTriangle, FileSpreadsheet, Plus, Trash2, Upload, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { appAlert, appConfirm } from "../AppDialog";
 import { canReviewOperational } from "../../lib/access";
 import { exportSellOutExcel, parseSellOutExcelFile } from "../../lib/exportService";
 import {
@@ -7,8 +8,10 @@ import {
   clearSellOutPeriod,
   fetchMasterSkus,
   fetchSellOutRecords,
+  getAreaOptions,
 } from "../../lib/masterDataService";
 import type { DemoAccount, SellOutRecord, SkuItem } from "../../types";
+import { SearchableSelect } from "../SearchableSelect";
 
 const currency = new Intl.NumberFormat("id-ID", {
   style: "currency",
@@ -80,7 +83,12 @@ export function SellOutModule({
     if (totalAdded > 0) {
       onToast(`${totalAdded} baris data sell out berhasil dikompilasi!`);
     } else {
-      alert("Tidak ada baris valid terbaca. Pastikan kolom: Periode, Area, Nama Toko, Item Name, Qty, Value.");
+      await appAlert({
+        tone: "warning",
+        title: "Data Excel Tidak Valid",
+        message:
+          "Tidak ada baris valid terbaca. Pastikan file memiliki kolom: Periode, Area, Nama Toko, Item Name, Qty, dan Value.",
+      });
     }
   };
 
@@ -209,38 +217,46 @@ export function SellOutModule({
 
       <div className="table-controls-bar">
         <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
-          <select
-            className="select-pill-compact"
-            value={periodFilter}
-            onChange={(e) => setPeriodFilter(e.target.value)}
-          >
-            <option value="ALL">Semua Periode</option>
-            {periodsList.map((p) => (
-              <option key={p} value={p}>
-                Periode {p}
-              </option>
-            ))}
-          </select>
+          <div style={{ minWidth: 165 }}>
+            <SearchableSelect
+              compact
+              clearable
+              value={periodFilter}
+              onChange={setPeriodFilter}
+              placeholder="Cari periode..."
+              options={[
+                { value: "ALL", label: "Semua Periode" },
+                ...periodsList.map((p) => ({ value: p, label: `Periode ${p}` })),
+              ]}
+            />
+          </div>
 
-          <select
-            className="select-pill-compact"
-            value={areaFilter}
-            onChange={(e) => setAreaFilter(e.target.value)}
-          >
-            <option value="ALL">Semua Area</option>
-            {areasList.map((a) => (
-              <option key={a} value={a}>
-                {a}
-              </option>
-            ))}
-          </select>
+          <div style={{ minWidth: 175 }}>
+            <SearchableSelect
+              compact
+              clearable
+              value={areaFilter}
+              onChange={setAreaFilter}
+              placeholder="Cari area..."
+              options={[
+                { value: "ALL", label: "Semua Area" },
+                ...areasList.map((a) => ({ value: a, label: a })),
+              ]}
+            />
+          </div>
         </div>
 
         {isSupervisor && periodFilter !== "ALL" && (
           <button
             className="btn-table-action danger"
             onClick={async () => {
-              if (!window.confirm(`Hapus semua data Sell Out periode ${periodFilter}?`)) return;
+              const ok = await appConfirm({
+                tone: "danger",
+                title: `Hapus Data Sell Out ${periodFilter}?`,
+                message: `Seluruh baris data Sell Out pada periode ${periodFilter} akan dihapus permanen.`,
+                confirmLabel: "Ya, Bersihkan",
+              });
+              if (!ok) return;
               const next = await clearSellOutPeriod(periodFilter, account.name);
               setRecords(next);
               onToast(`Data Sell Out periode ${periodFilter} dibersihkan.`);
@@ -287,7 +303,12 @@ export function SellOutModule({
                       <td><strong>{r.qty}</strong></td>
                       <td><strong>{currency.format(r.valueAmount)}</strong></td>
                       <td>
-                        <small className="muted-text">{r.sourceFile || r.uploadedBy}</small>
+                        <small
+                        className="muted-text cell-file-truncate"
+                        title={r.sourceFile || r.uploadedBy}
+                      >
+                        {r.sourceFile || r.uploadedBy}
+                      </small>
                         {isDup && (
                           <div className="text-coral" style={{ fontSize: 11, display: "flex", alignItems: "center", gap: 4 }}>
                             <AlertTriangle size={12} /> Potensi Duplikat
@@ -320,7 +341,15 @@ export function SellOutModule({
                 </div>
                 <div className="input-group">
                   <label>Area / Kota:</label>
-                  <input value={area} onChange={(e) => setArea(e.target.value)} required />
+                  <SearchableSelect
+                    value={area}
+                    onChange={setArea}
+                    placeholder="Cari area / kota..."
+                    options={getAreaOptions([area, account.area]).map((a) => ({
+                      value: a,
+                      label: a,
+                    }))}
+                  />
                 </div>
               </div>
               <div className="input-group">
@@ -334,13 +363,16 @@ export function SellOutModule({
               </div>
               <div className="input-group">
                 <label>Produk (Master SKU):</label>
-                <select value={selectedSkuId} onChange={(e) => setSelectedSkuId(e.target.value)}>
-                  {skus.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.itemName} ({s.barcode})
-                    </option>
-                  ))}
-                </select>
+                <SearchableSelect
+                  value={selectedSkuId}
+                  onChange={setSelectedSkuId}
+                  placeholder="Cari nama produk atau barcode SKU..."
+                  options={skus.map((s) => ({
+                    value: s.id,
+                    label: s.itemName,
+                    sublabel: `Barcode: ${s.barcode}`,
+                  }))}
+                />
               </div>
               <div className="input-row-dual">
                 <div className="input-group">

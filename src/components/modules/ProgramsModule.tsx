@@ -1,7 +1,9 @@
 import { Camera, Check, FileSpreadsheet, RotateCcw, Upload, X } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import { appAlert } from "../AppDialog";
 import { canReviewOperational } from "../../lib/access";
 import { exportProgramTrackerExcel } from "../../lib/exportService";
+import { getAreaOptions } from "../../lib/masterDataService";
 import {
   fileToDataUrl,
   generateMediaKey,
@@ -14,6 +16,7 @@ import {
   verifyProgramDocumentation,
 } from "../../lib/programTrackerService";
 import type { DemoAccount, OperationalRole, ProgramTrackerItem } from "../../types";
+import { SearchableSelect } from "../SearchableSelect";
 import { StatusBadge } from "../StatusBadge";
 
 export function ProgramsModule({
@@ -96,7 +99,11 @@ export function ProgramsModule({
     });
 
     if (!res.success) {
-      alert(res.error);
+      await appAlert({
+        tone: "error",
+        title: "Gagal Menyimpan Dokumentasi",
+        message: res.error || "Terjadi kesalahan saat menyimpan dokumentasi program.",
+      });
       return;
     }
 
@@ -250,20 +257,33 @@ export function ProgramsModule({
                   />
                 </div>
                 <div className="input-group">
-                  <label>Kota:</label>
-                  <input value={city} onChange={(e) => setCity(e.target.value)} required />
+                  <label>Kota / Area:</label>
+                  <SearchableSelect
+                    value={city}
+                    onChange={setCity}
+                    placeholder="Cari kota / area..."
+                    options={getAreaOptions([city, account.area]).map((a) => ({
+                      value: a,
+                      label: a,
+                    }))}
+                  />
                 </div>
               </div>
 
               <div className="input-row-dual">
                 <div className="input-group">
                   <label>Jenis Program:</label>
-                  <select value={programType} onChange={(e) => setProgramType(e.target.value)}>
-                    <option value="Visibility">Visibility Display</option>
-                    <option value="Promo Fund">Promo Fund</option>
-                    <option value="Rafraksi">Rafraksi</option>
-                    <option value="Rebate">Rebate</option>
-                  </select>
+                  <SearchableSelect
+                    value={programType}
+                    onChange={setProgramType}
+                    placeholder="Cari jenis program..."
+                    options={[
+                      { value: "Visibility", label: "Visibility Display" },
+                      { value: "Promo Fund", label: "Promo Fund" },
+                      { value: "Rafraksi", label: "Rafraksi" },
+                      { value: "Rebate", label: "Rebate" },
+                    ]}
+                  />
                 </div>
                 <div className="input-group">
                   <label>Nama Program:</label>

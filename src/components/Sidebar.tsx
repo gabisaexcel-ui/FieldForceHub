@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { appConfirm } from "./AppDialog";
 import {
   BarChart3,
   CalendarCheck2,
@@ -218,8 +219,14 @@ export function Sidebar({ account, active, open, onClose, onNavigate, onLogout }
               <button
                 className="nav-link"
                 style={{ color: "#ef4444", marginTop: "4px" }}
-                onClick={() => {
-                  if (window.confirm("Yakin ingin keluar (logout)?")) {
+                onClick={async () => {
+                  const ok = await appConfirm({
+                    tone: "warning",
+                    title: "Keluar dari Akun?",
+                    message: "Anda akan keluar dari sesi aktif saat ini dan diarahkan ke halaman login.",
+                    confirmLabel: "Ya, Logout",
+                  });
+                  if (ok) {
                     onLogout();
                     onClose();
                   }

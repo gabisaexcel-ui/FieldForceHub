@@ -156,31 +156,31 @@ export async function createSkpDocumentsBatch(
   localStorage.setItem(SKP_STORAGE_KEY, JSON.stringify(runningList));
 
   if (isSupabaseConfigured && supabase && created.length > 0) {
-    void supabase
-      .from("skp_documents")
-      .insert(
-        created.map((d) => ({
-          skp_number: d.skpNumber,
-          store_name: d.store,
-          city: d.city,
-          program_type: d.program,
-          ta_number: d.taNumber || null,
-          mechanism: d.mechanism || null,
-          period_start: d.periodStart,
-          period_end: d.periodEnd,
-          budget_number: d.budgetNumber,
-          budget_amount: d.budgetAmount,
-          ts_code: d.tsCode || null,
-          ts_name: d.ts,
-          salesman_code: d.salesmanCode || null,
-          salesman_name: d.salesman,
-          selected_skus: d.selectedSkus,
-          status: d.status,
-          claim_status: d.claimStatus,
-          created_by_name: actor.name,
-        }))
-      )
-      .then(() => undefined, () => undefined);
+    const { error } = await supabase.from("skp_documents").insert(
+      created.map((d) => ({
+        skp_number: d.skpNumber,
+        store_name: d.store,
+        city: d.city,
+        program_type: d.program,
+        ta_number: d.taNumber || null,
+        mechanism: d.mechanism || null,
+        period_start: d.periodStart,
+        period_end: d.periodEnd,
+        budget_number: d.budgetNumber,
+        budget_amount: d.budgetAmount,
+        ts_code: d.tsCode || null,
+        ts_name: d.ts,
+        salesman_code: d.salesmanCode || null,
+        salesman_name: d.salesman,
+        selected_skus: d.selectedSkus,
+        status: d.status,
+        claim_status: d.claimStatus,
+        created_by_name: actor.name,
+      }))
+    );
+    if (error) {
+      console.warn("Supabase createSkpDocumentsBatch error:", error.message);
+    }
   }
 
   pushNotification({
@@ -204,9 +204,20 @@ export async function createSkpDocumentsBatch(
 
 async function persistSkpUpdate(updated: SkpDocument) {
   if (isSupabaseConfigured && supabase) {
-    void supabase
+    const { error } = await supabase
       .from("skp_documents")
       .update({
+        store_name: updated.store,
+        city: updated.city,
+        program_type: updated.program,
+        ta_number: updated.taNumber || null,
+        mechanism: updated.mechanism || null,
+        period_start: updated.periodStart,
+        period_end: updated.periodEnd,
+        ts_code: updated.tsCode || null,
+        ts_name: updated.ts,
+        salesman_code: updated.salesmanCode || null,
+        salesman_name: updated.salesman,
         status: updated.status,
         ts_signature: updated.tsSignature || null,
         ts_signed_at: updated.tsSignedAt || null,
@@ -220,9 +231,88 @@ async function persistSkpUpdate(updated: SkpDocument) {
         budget_amount: updated.budgetAmount,
         updated_at: new Date().toISOString(),
       })
-      .eq("skp_number", updated.skpNumber)
-      .then(() => undefined, () => undefined);
+      .eq("skp_number", updated.skpNumber);
+    if (error) {
+      console.warn("Supabase persistSkpUpdate error:", error.message);
+    }
   }
+}
+
+export async function updateSkpDocument(
+  id: string,
+  updates: CreateSkpRowInput,
+  actor: DemoAccount
+): Promise<SkpDocument[]> {
+  const current = await fetchSkpDocuments();
+  const tsResolved = resolveTsForCity(updates.city);
+  let target: SkpDocument | undefined;
+  const next = current.map((d) => {
+    if (d.id !== id) return d;
+    target = {
+      ...d,
+      store: updates.store.trim(),
+      city: updates.city.trim(),
+      programType: updates.programType,
+      program: updates.program.trim() || `${updates.programType} Program`,
+      taNumber: updates.taNumber || "",
+      mechanism: updates.mechanism || "",
+      periodStart: updates.periodStart,
+      periodEnd: updates.periodEnd,
+      budgetNumber: updates.budgetNumber.trim(),
+      budgetAmount: Number(updates.budgetAmount) || 0,
+      ts: tsResolved.tsName,
+      tsCode: tsResolved.tsCode,
+      salesman: updates.salesman || d.salesman,
+      salesmanCode: updates.salesmanCode || d.salesmanCode,
+      selectedSkus: updates.selectedSkus,
+    };
+    return target;
+  });
+  localStorage.setItem(SKP_STORAGE_KEY, JSON.stringify(next));
+  if (target) {
+    await persistSkpUpdate(target);
+    logAudit({
+      actorName: actor.name,
+      actorRole: actor.role,
+      action: "EDIT_SKP",
+      module: "SKP Otomatis",
+      detail: `Edit SKP ${target.skpNumber} (${target.store} - ${target.city})`,
+    });
+  }
+  notifyChange();
+  return next;
+}
+
+export async function deleteSkpDocument(
+  id: string,
+  actor: DemoAccount
+): Promise<SkpDocument[]> {
+  const current = await fetchSkpDocuments();
+  const target = current.find((d) => d.id === id);
+  const next = current.filter((d) => d.id !== id);
+  localStorage.setItem(SKP_STORAGE_KEY, JSON.stringify(next));
+
+  if (isSupabaseConfigured && supabase && target) {
+    const { error } = await supabase
+      .from("skp_documents")
+      .delete()
+      .eq("skp_number", target.skpNumber);
+    if (error) {
+      console.warn("Supabase deleteSkpDocument error:", error.message);
+    }
+  }
+
+  if (target) {
+    logAudit({
+      actorName: actor.name,
+      actorRole: actor.role,
+      action: "DELETE_SKP",
+      module: "SKP Otomatis",
+      detail: `Hapus SKP ${target.skpNumber} (${target.store})`,
+    });
+  }
+  notifyChange();
+  return next;
 }
 
 export async function reviewAndSendToTs(
@@ -465,30 +555,30 @@ export async function requestAdditionalStore(
   localStorage.setItem(SKP_STORAGE_KEY, JSON.stringify(next));
 
   if (isSupabaseConfigured && supabase) {
-    void supabase
-      .from("skp_documents")
-      .insert({
-        skp_number: newDoc.skpNumber,
-        store_name: newDoc.store,
-        city: newDoc.city,
-        program_type: newDoc.program,
-        ta_number: newDoc.taNumber || null,
-        mechanism: newDoc.mechanism || null,
-        period_start: newDoc.periodStart,
-        period_end: newDoc.periodEnd,
-        budget_number: newDoc.budgetNumber,
-        budget_amount: newDoc.budgetAmount,
-        ts_code: newDoc.tsCode || null,
-        ts_name: newDoc.ts,
-        salesman_code: newDoc.salesmanCode || null,
-        salesman_name: newDoc.salesman,
-        selected_skus: newDoc.selectedSkus,
-        is_additional_store: true,
-        status: newDoc.status,
-        claim_status: newDoc.claimStatus,
-        created_by_name: account.name,
-      })
-      .then(() => undefined, () => undefined);
+    const { error } = await supabase.from("skp_documents").insert({
+      skp_number: newDoc.skpNumber,
+      store_name: newDoc.store,
+      city: newDoc.city,
+      program_type: newDoc.program,
+      ta_number: newDoc.taNumber || null,
+      mechanism: newDoc.mechanism || null,
+      period_start: newDoc.periodStart,
+      period_end: newDoc.periodEnd,
+      budget_number: newDoc.budgetNumber,
+      budget_amount: newDoc.budgetAmount,
+      ts_code: newDoc.tsCode || null,
+      ts_name: newDoc.ts,
+      salesman_code: newDoc.salesmanCode || null,
+      salesman_name: newDoc.salesman,
+      selected_skus: newDoc.selectedSkus,
+      is_additional_store: true,
+      status: newDoc.status,
+      claim_status: newDoc.claimStatus,
+      created_by_name: account.name,
+    });
+    if (error) {
+      console.warn("Supabase requestAdditionalStore error:", error.message);
+    }
   }
 
   pushNotification({

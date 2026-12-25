@@ -1,3 +1,4 @@
+import { appAlert, appConfirm } from "./AppDialog";
 import {
   Camera,
   Edit2,
@@ -29,12 +30,14 @@ import {
   operationalDivisions,
   divisionMeta,
 } from "../lib/authService";
+import { getAreaOptions } from "../lib/masterDataService";
 import type {
   DemoAccount,
   ModuleKey,
   OperationalRole,
 } from "../types";
 import { ProfileModal } from "./ProfileModal";
+import { SearchableSelect } from "./SearchableSelect";
 import { AttendanceCheckinSection } from "./AttendanceCheckinSection";
 import { AttendanceRekapPanel } from "./modules/AttendanceRekapPanel";
 import { DashboardModule } from "./modules/DashboardModule";
@@ -174,7 +177,7 @@ function AttendanceModule({
       </div>
 
       {tab === "rekap" ? (
-        <AttendanceRekapPanel onToast={onToast} />
+        <AttendanceRekapPanel account={account} onToast={onToast} />
       ) : (
         <AttendanceCheckinSection
           account={account}
@@ -279,7 +282,11 @@ function UsersModule({
       setNewPhone("");
       await loadAccounts();
     } catch (err: any) {
-      alert(err?.message || "Gagal membuat akun.");
+      await appAlert({
+        tone: "error",
+        title: "Gagal Membuat Akun",
+        message: err?.message || "Gagal membuat akun baru.",
+      });
     } finally {
       setSubmittingCreate(false);
     }
@@ -311,19 +318,30 @@ function UsersModule({
         setEditModalOpen(false);
         await loadAccounts();
       } else {
-        alert("Gagal memperbarui akun di Supabase.");
+        await appAlert({
+          tone: "error",
+          title: "Gagal Memperbarui Akun",
+          message: "Gagal memperbarui akun di Supabase.",
+        });
       }
     } catch (err: any) {
-      alert(err?.message || "Terjadi kesalahan saat update akun.");
+      await appAlert({
+        tone: "error",
+        title: "Gagal Memperbarui Akun",
+        message: err?.message || "Terjadi kesalahan saat update akun.",
+      });
     } finally {
       setSubmittingEdit(false);
     }
   };
 
   const handleDelete = async (acc: DemoAccount) => {
-    const confirmDelete = window.confirm(
-      `Yakin ingin menghapus akun @${acc.username || acc.code} (${acc.name}) dari Supabase?`
-    );
+    const confirmDelete = await appConfirm({
+      tone: "danger",
+      title: `Hapus Akun @${acc.username || acc.code}?`,
+      message: `Yakin ingin menghapus akun "${acc.name}" (${acc.role}) secara permanen dari Supabase?`,
+      confirmLabel: "Ya, Hapus Akun",
+    });
     if (!confirmDelete) return;
 
     const success = await deleteAccount(acc.code || acc.username || acc.id);
@@ -331,9 +349,18 @@ function UsersModule({
       onToast(`Akun @${acc.username || acc.code} berhasil dihapus dari Supabase.`);
       await loadAccounts();
     } else {
-      alert("Gagal menghapus akun di Supabase.");
+      await appAlert({
+        tone: "error",
+        title: "Gagal Menghapus Akun",
+        message: "Gagal menghapus akun di Supabase.",
+      });
     }
   };
+
+  const areaOptions = useMemo(
+    () => getAreaOptions([newArea, ...accountsList.map((a) => a.area)]),
+    [newArea, accountsList]
+  );
 
   const filtered = useMemo(() => {
     return accountsList.filter((m) => {
@@ -487,7 +514,20 @@ function UsersModule({
                       </td>
                       <td>
                         <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                          <code style={{ background: "rgba(0,0,0,0.05)", padding: "2px 6px", borderRadius: "4px", maxWidth: "120px", overflow: "hidden", textOverflow: "ellipsis" }}>
+                          <code
+                            title={isPassVisible ? passVal : undefined}
+                            style={{
+                              display: "inline-block",
+                              background: "rgba(0,0,0,0.05)",
+                              padding: "2px 6px",
+                              borderRadius: "4px",
+                              maxWidth: "120px",
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                              whiteSpace: "nowrap",
+                              verticalAlign: "middle",
+                            }}
+                          >
                             {isPassVisible ? passVal : "••••••"}
                           </code>
                           <button
@@ -595,27 +635,30 @@ function UsersModule({
 
                 <div className="login-input-group full-width">
                   <label>Role Akun:</label>
-                  <select
+                  <SearchableSelect
                     value={newRole}
-                    onChange={(e) => setNewRole(e.target.value as OperationalRole)}
-                  >
-                    <option value="ALL">Administrator — Kendali Penuh Sistem</option>
-                    {operationalDivisions.map((d) => (
-                      <option key={d} value={d}>
-                        {d} — {divisionMeta[d]?.name || d}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(v) => setNewRole(v as OperationalRole)}
+                    placeholder="Cari role akun..."
+                    options={[
+                      { value: "ALL", label: "Administrator - Kendali Penuh Sistem", badge: "ADMIN" },
+                      ...operationalDivisions.map((d) => ({
+                        value: d,
+                        label: `${d} - ${divisionMeta[d]?.name || d}`,
+                        badge: d,
+                      })),
+                    ]}
+                  />
                 </div>
 
                 <div className="login-input-group">
                   <label>Kota / Area Wilayah:</label>
-                  <input
-                    type="text"
-                    value={newArea}
-                    onChange={(e) => setNewArea(e.target.value)}
-                    placeholder="Contoh: Surabaya / Malang"
-                    required
+                  <SearchableSelect
+                    icon={<MapPin size={14} />}
+                    value={newRole === "ALL" ? "Nasional" : newArea}
+                    onChange={setNewArea}
+                    disabled={newRole === "ALL"}
+                    placeholder="Cari kota / area..."
+                    options={areaOptions.map((a) => ({ value: a, label: a }))}
                   />
                 </div>
 
@@ -688,17 +731,19 @@ function UsersModule({
 
                 <div className="login-input-group full-width">
                   <label>Role Akun:</label>
-                  <select
+                  <SearchableSelect
                     value={editRole}
-                    onChange={(e) => setEditRole(e.target.value as OperationalRole)}
-                  >
-                    <option value="ALL">Administrator — Kendali Penuh Sistem</option>
-                    {operationalDivisions.map((d) => (
-                      <option key={d} value={d}>
-                        {d} — {divisionMeta[d]?.name || d}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(v) => setEditRole(v as OperationalRole)}
+                    placeholder="Cari role akun..."
+                    options={[
+                      { value: "ALL", label: "Administrator - Kendali Penuh Sistem", badge: "ADMIN" },
+                      ...operationalDivisions.map((d) => ({
+                        value: d,
+                        label: `${d} - ${divisionMeta[d]?.name || d}`,
+                        badge: d,
+                      })),
+                    ]}
+                  />
                 </div>
               </div>
 

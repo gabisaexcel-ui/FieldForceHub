@@ -1,3 +1,4 @@
+import { appAlert } from "./AppDialog";
 import {
   ExternalLink,
   Eye,
@@ -10,10 +11,12 @@ import {
   User,
   X,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { roleBadgeLabel } from "../lib/access";
+import { getAreaOptions } from "../lib/masterDataService";
 import { saveProfileData } from "../lib/profileService";
 import type { DemoAccount } from "../types";
+import { SearchableSelect } from "./SearchableSelect";
 
 interface ProfileModalProps {
   account: DemoAccount;
@@ -47,6 +50,11 @@ export function ProfileModal({
   const [showPassword, setShowPassword] = useState(false);
 
   const [saving, setSaving] = useState(false);
+
+  const areaOptions = useMemo(
+    () => getAreaOptions([area, account.area]),
+    [area, account.area]
+  );
 
   // Sinkronkan data form setiap kali akun berubah atau modal dibuka
   useEffect(() => {
@@ -95,7 +103,11 @@ export function ProfileModal({
       );
       onClose();
     } catch (err: any) {
-      alert("Gagal menyimpan data diri: " + (err?.message || "Terjadi kesalahan"));
+      await appAlert({
+        tone: "error",
+        title: "Gagal Menyimpan Data Diri",
+        message: err?.message || "Terjadi kesalahan saat menyimpan data profil.",
+      });
     } finally {
       setSaving(false);
     }
@@ -222,12 +234,12 @@ export function ProfileModal({
 
             <div className="input-group">
               <label>Area Penugasan:</label>
-              <input
-                type="text"
+              <SearchableSelect
+                icon={<MapPin size={14} />}
                 value={area}
-                onChange={(e) => setArea(e.target.value)}
-                placeholder="Contoh: Surabaya / Denpasar"
-                required
+                onChange={setArea}
+                placeholder="Cari area penugasan..."
+                options={areaOptions.map((a) => ({ value: a, label: a }))}
               />
             </div>
           </div>
@@ -235,13 +247,15 @@ export function ProfileModal({
           <div className="input-row-dual">
             <div className="input-group">
               <label>Jenis Kelamin (Gender):</label>
-              <select
+              <SearchableSelect
                 value={gender}
-                onChange={(e) => setGender(e.target.value as "Laki-laki" | "Perempuan")}
-              >
-                <option value="Laki-laki">Laki-laki</option>
-                <option value="Perempuan">Perempuan</option>
-              </select>
+                onChange={(v) => setGender(v as "Laki-laki" | "Perempuan")}
+                placeholder="Cari gender..."
+                options={[
+                  { value: "Laki-laki", label: "Laki-laki" },
+                  { value: "Perempuan", label: "Perempuan" },
+                ]}
+              />
             </div>
 
             <div className="input-group">

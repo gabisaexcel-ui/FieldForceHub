@@ -1,5 +1,6 @@
 import { Download, Eye, FileSpreadsheet, ShieldAlert, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { appConfirm } from "../AppDialog";
 import { canReviewOperational } from "../../lib/access";
 import { fetchAllAccounts } from "../../lib/authService";
 import { exportViolationsExcel, exportViolationsPdf } from "../../lib/exportService";
@@ -11,6 +12,7 @@ import {
 } from "../../lib/mediaStorageService";
 import { createViolation, deleteViolation, fetchViolations } from "../../lib/violationService";
 import type { DemoAccount, OperationalRole, ViolationRecord } from "../../types";
+import { SearchableSelect } from "../SearchableSelect";
 import { StatusBadge } from "../StatusBadge";
 
 export function ViolationsModule({
@@ -199,7 +201,9 @@ export function ViolationsModule({
                         {v.severity}
                       </span>
                     </td>
-                    <td>{v.description}</td>
+                    <td>
+                      <div className="cell-text-wrap">{v.description}</div>
+                    </td>
                     <td>
                       {v.evidence || v.evidenceKey ? (
                         <button
@@ -220,7 +224,13 @@ export function ViolationsModule({
                         <button
                           className="btn-table-action danger"
                           onClick={async () => {
-                            if (!window.confirm(`Hapus catatan pelanggaran ${v.id}?`)) return;
+                            const ok = await appConfirm({
+                              tone: "danger",
+                              title: `Hapus Pelanggaran ${v.id}?`,
+                              message: `Yakin ingin menghapus catatan pelanggaran "${v.category}" atas nama ${v.employee}?`,
+                              confirmLabel: "Ya, Hapus",
+                            });
+                            if (!ok) return;
                             const next = await deleteViolation(v.id, account);
                             setViolations(next);
                             onToast("Catatan pelanggaran dihapus.");
@@ -251,19 +261,20 @@ export function ViolationsModule({
             <form onSubmit={handleAddViolation}>
               <div className="input-group">
                 <label>Pilih Manpower:</label>
-                <select
+                <SearchableSelect
                   value={selectedUserCode}
-                  onChange={(e) => setSelectedUserCode(e.target.value)}
-                >
-                  {accounts.map((m) => {
+                  onChange={setSelectedUserCode}
+                  placeholder="Cari nama / area manpower..."
+                  options={accounts.map((m) => {
                     const code = m.code || m.username || m.id;
-                    return (
-                      <option key={code} value={code}>
-                        {m.name} ({m.role} • {m.area})
-                      </option>
-                    );
+                    return {
+                      value: code,
+                      label: m.name,
+                      sublabel: m.area,
+                      badge: m.role,
+                    };
                   })}
-                </select>
+                />
               </div>
 
               <div className="input-row-dual">
@@ -278,28 +289,32 @@ export function ViolationsModule({
                 </div>
                 <div className="input-group">
                   <label>Tingkat Pelanggaran:</label>
-                  <select
+                  <SearchableSelect
                     value={severity}
-                    onChange={(e) => setSeverity(e.target.value as ViolationRecord["severity"])}
-                  >
-                    <option value="Ringan">Ringan</option>
-                    <option value="Sedang">Sedang</option>
-                    <option value="Berat">Berat</option>
-                  </select>
+                    onChange={(v) => setSeverity(v as ViolationRecord["severity"])}
+                    placeholder="Cari tingkat..."
+                    options={[
+                      { value: "Ringan", label: "Ringan" },
+                      { value: "Sedang", label: "Sedang" },
+                      { value: "Berat", label: "Berat" },
+                    ]}
+                  />
                 </div>
               </div>
 
               <div className="input-group">
                 <label>Kategori Pelanggaran (Wajib):</label>
-                <select
+                <SearchableSelect
                   value={category}
-                  onChange={(e) => setCategory(e.target.value as ViolationRecord["category"])}
-                >
-                  <option value="Absensi">Absensi (Keterlambatan / Tanpa Kabar)</option>
-                  <option value="Cuti">Cuti (Izin tidak sah)</option>
-                  <option value="Program">Program (Display / Foto tidak sesuai)</option>
-                  <option value="Aturan Kerja">Aturan Kerja</option>
-                </select>
+                  onChange={(v) => setCategory(v as ViolationRecord["category"])}
+                  placeholder="Cari kategori pelanggaran..."
+                  options={[
+                    { value: "Absensi", label: "Absensi (Keterlambatan / Tanpa Kabar)" },
+                    { value: "Cuti", label: "Cuti (Izin tidak sah)" },
+                    { value: "Program", label: "Program (Display / Foto tidak sesuai)" },
+                    { value: "Aturan Kerja", label: "Aturan Kerja" },
+                  ]}
+                />
               </div>
 
               <div className="input-group">

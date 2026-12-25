@@ -1,6 +1,7 @@
 import { CheckCircle2, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
+import { AppDialogHost } from "./components/AppDialog";
 import { LoginPage } from "./components/LoginPage";
 import { PageContent } from "./components/PageContent";
 import { Sidebar } from "./components/Sidebar";
@@ -254,6 +255,7 @@ export default function App() {
           </button>
         </div>
       )}
+      <AppDialogHost />
     </div>
   );
 }

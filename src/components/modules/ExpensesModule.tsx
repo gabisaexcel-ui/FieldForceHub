@@ -1,3 +1,4 @@
+import { appAlert, appPrompt } from "../AppDialog";
 import {
   Archive,
   Check,
@@ -33,6 +34,7 @@ import {
   getMediaLocally,
   saveMediaLocally,
 } from "../../lib/mediaStorageService";
+import { SearchableSelect } from "../SearchableSelect";
 import type { DemoAccount, ExpenseClaim } from "../../types";
 import { StatusBadge } from "../StatusBadge";
 
@@ -160,7 +162,11 @@ export function ExpensesModule({
   const handleCreateClaim = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!receiptFile) {
-      alert("Foto nota fisik wajib diupload!");
+      await appAlert({
+        tone: "warning",
+        title: "Lampiran Nota Wajib",
+        message: "Foto nota fisik wajib diupload sebelum menyimpan klaim expenses.",
+      });
       return;
     }
     const res = await submitExpenseClaim(account, {
@@ -172,7 +178,11 @@ export function ExpensesModule({
       notes,
     });
     if (!res.success) {
-      alert(res.error);
+      await appAlert({
+        tone: "error",
+        title: "Gagal Mengajukan Klaim",
+        message: res.error || "Terjadi kesalahan saat menyimpan klaim.",
+      });
       return;
     }
     if (res.list) setClaims(res.list);
@@ -182,12 +192,24 @@ export function ExpensesModule({
     onToast("Nota klaim baru berhasil diinput dan masuk antrean approval FC!");
   };
 
-  const handleEditCashAdvance = () => {
-    const raw = window.prompt("Masukkan Plafon Cash Advance (Rp):", String(cashAdvance));
+  const handleEditCashAdvance = async () => {
+    const raw = await appPrompt({
+      tone: "info",
+      title: "Ubah Plafon Cash Advance",
+      message: "Masukkan nominal plafon Cash Advance (Rp) yang baru:",
+      defaultValue: String(cashAdvance),
+      inputType: "number",
+      placeholder: "Contoh: 5000000",
+      confirmLabel: "Simpan Plafon",
+    });
     if (raw === null) return;
     const nextVal = Number(raw);
     if (Number.isNaN(nextVal) || nextVal < 0) {
-      alert("Nominal tidak valid");
+      await appAlert({
+        tone: "error",
+        title: "Nominal Tidak Valid",
+        message: "Masukkan angka nominal plafon yang valid (minimal 0).",
+      });
       return;
     }
     const updated = setCashAdvance(nextVal, account.name);
@@ -287,18 +309,19 @@ export function ExpensesModule({
             </button>
           </div>
 
-          <select
-            className="select-pill-compact"
-            value={periodFilter}
-            onChange={(e) => setPeriodFilter(e.target.value)}
-          >
-            <option value="ALL">Semua Periode</option>
-            {periodOptions.map((p) => (
-              <option key={p} value={p}>
-                Periode {p}
-              </option>
-            ))}
-          </select>
+          <div style={{ minWidth: 165 }}>
+            <SearchableSelect
+              compact
+              clearable
+              value={periodFilter}
+              onChange={setPeriodFilter}
+              placeholder="Cari periode..."
+              options={[
+                { value: "ALL", label: "Semua Periode" },
+                ...periodOptions.map((p) => ({ value: p, label: `Periode ${p}` })),
+              ]}
+            />
+          </div>
         </div>
 
         <div className="action-button-duo" style={{ flexWrap: "wrap" }}>
@@ -353,17 +376,18 @@ export function ExpensesModule({
 
           <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
             {canApprove && (
-              <select
-                className="select-pill-compact"
-                value={pdfEmployee}
-                onChange={(e) => setPdfEmployee(e.target.value)}
-              >
-                {uniqueEmployees.map((emp) => (
-                  <option key={emp} value={emp}>
-                    PDF: {emp}
-                  </option>
-                ))}
-              </select>
+              <div style={{ minWidth: 185 }}>
+                <SearchableSelect
+                  compact
+                  value={pdfEmployee}
+                  onChange={setPdfEmployee}
+                  placeholder="Cari nama manpower..."
+                  options={uniqueEmployees.map((emp) => ({
+                    value: emp,
+                    label: `PDF: ${emp}`,
+                  }))}
+                />
+              </div>
             )}
             <button
               className="btn-soft-action"
@@ -422,7 +446,7 @@ export function ExpensesModule({
                       {item.type}
                     </span>
                     {item.notes && (
-                      <div className="muted-text" style={{ fontSize: 11, maxWidth: 160 }}>
+                      <div className="muted-text cell-text-wrap" style={{ fontSize: 11, maxWidth: 180, marginTop: 3 }}>
                         {item.notes}
                       </div>
                     )}
@@ -491,7 +515,14 @@ export function ExpensesModule({
                         <button
                           className="btn-table-action danger"
                           onClick={async () => {
-                            const reason = window.prompt("Alasan penolakan:");
+                            const reason = await appPrompt({
+                              tone: "danger",
+                              title: `Tolak Klaim ${item.id}?`,
+                              message: `Masukkan alasan penolakan klaim ${item.type} atas nama ${item.employee}:`,
+                              inputType: "textarea",
+                              placeholder: "Contoh: Foto nota buram / nominal tidak sesuai...",
+                              confirmLabel: "Tolak Klaim",
+                            });
                             if (reason === null) return;
                             const next = await reviewExpenseClaim(item.id, account, false, reason);
                             setClaims(next);
@@ -580,13 +611,15 @@ export function ExpensesModule({
                       </small>
                     </div>
                   ) : (
-                    <select
+                    <SearchableSelect
                       value={claimType}
-                      onChange={(e) => setClaimType(e.target.value as "ATK" | "PARKIR")}
-                    >
-                      <option value="ATK">ATK</option>
-                      <option value="PARKIR">Parkir (MDPS & FC)</option>
-                    </select>
+                      onChange={(v) => setClaimType(v as "ATK" | "PARKIR")}
+                      placeholder="Cari jenis klaim..."
+                      options={[
+                        { value: "ATK", label: "ATK" },
+                        { value: "PARKIR", label: "Parkir (MDPS & FC)" },
+                      ]}
+                    />
                   )}
                 </div>
               </div>
@@ -674,7 +707,11 @@ export function ExpensesModule({
                 className="btn-primary-action"
                 onClick={async () => {
                   if (!tfFile) {
-                    alert("Bukti transfer wajib diupload!");
+                    await appAlert({
+                      tone: "warning",
+                      title: "Bukti Transfer Wajib",
+                      message: "Silakan upload foto/PDF bukti transfer terlebih dahulu sebelum konfirmasi cair.",
+                    });
                     return;
                   }
                   const next = await markExpenseDisbursed(

@@ -3,14 +3,15 @@ import {
   Camera,
   CheckCircle2,
   Clock,
+  Download,
   Edit2,
   ExternalLink,
+  FileText,
   Image as ImageIcon,
   MapPin,
   Navigation,
   RefreshCw,
   Save,
-  Trash2,
   User,
   Video,
   VideoOff,
@@ -26,18 +27,45 @@ import {
   HelpCircle,
   Upload,
 } from "lucide-react";
-import type { DemoAccount } from "../types";
+import type {
+  DemoAccount,
+  HolidayItem,
+  LeaveRequest,
+  OperationalRole,
+  WeeklyOffSchedule,
+} from "../types";
 import {
   submitAttendance,
-  deleteAttendanceRecord,
   updateAttendanceRecord,
-  checkUserCheckedInToday,
   fetchAttendanceSettings,
+  fetchAttendanceByDateRange,
+  compareAttendanceDesc,
   computeAttendanceStatus,
+  formatEarlyWindowLabel,
+  getEarlyCheckInWindowInfo,
+  isAdjustmentAttendanceRecord,
+  isSupersededByAdjustment,
   DEFAULT_ATTENDANCE_SETTINGS,
   type AttendanceSettings,
   type LiveAttendanceItem,
 } from "../lib/attendanceService";
+import { fetchAllAccounts } from "../lib/authService";
+import {
+  fetchLeaveRequests,
+  getUserActiveLeaveBlockingAttendance,
+  isOriginalOffSwappedOut,
+} from "../lib/leaveService";
+import {
+  fetchAllWeeklyOffSchedules,
+  fetchHolidays,
+  getAreaOptions,
+  getNonWorkingReasonForDate,
+} from "../lib/masterDataService";
+import { appPrompt } from "./AppDialog";
+import { SearchableEmployeeSelect, type EmployeeOption } from "./SearchableEmployeeSelect";
+import { SearchableSelect } from "./SearchableSelect";
+import { downloadDataUrlFile } from "../lib/exportService";
+import { getMediaLocally } from "../lib/mediaStorageService";
 import {
   saveSelfieLocally,
   getSelfieLocally,
@@ -58,8 +86,9 @@ export function AttendanceCheckinSection({
   onToast,
   onRefresh,
 }: AttendanceCheckinSectionProps) {
-  // 1. FORM STATE
-  const todayStr = new Date().toISOString().split("T")[0];
+  // 1. FORM STATE (gunakan tanggal lokal WIB, bukan UTC)
+  const nowInit = new Date();
+  const todayStr = `${nowInit.getFullYear()}-${String(nowInit.getMonth() + 1).padStart(2, "0")}-${String(nowInit.getDate()).padStart(2, "0")}`;
   const [workDate, setWorkDate] = useState(todayStr);
 
   // Live real-time clock ticking every second
@@ -79,20 +108,115 @@ export function AttendanceCheckinSection({
     return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}:${String(d.getSeconds()).padStart(2, "0")}`;
   };
 
-  // Master Attendance Settings
+  // Master Attendance Settings + Holidays + Weekly OFF per orang + Leave/SKD aktif
   const [settings, setSettings] = useState<AttendanceSettings>(DEFAULT_ATTENDANCE_SETTINGS);
+  const [holidays, setHolidays] = useState<HolidayItem[]>([]);
+  const [weeklyOffMap, setWeeklyOffMap] = useState<Record<string, WeeklyOffSchedule>>({});
+  const [leaveRequests, setLeaveRequests] = useState<LeaveRequest[]>([]);
 
   useEffect(() => {
     let isMounted = true;
-    void fetchAttendanceSettings(account.division).then((res) => {
-      if (isMounted && res) {
-        setSettings(res);
-      }
-    });
+    const loadRules = async () => {
+      const [res, hols, wOff, leaves] = await Promise.all([
+        fetchAttendanceSettings(account.division),
+        fetchHolidays(),
+        fetchAllWeeklyOffSchedules(),
+        fetchLeaveRequests(),
+      ]);
+      if (!isMounted) return;
+      if (res) setSettings(res);
+      setHolidays(hols);
+      setWeeklyOffMap(wOff);
+      setLeaveRequests(leaves);
+    };
+    void loadRules();
+    const syncRules = () => void loadRules();
+    window.addEventListener("fieldforce:data-changed", syncRules);
+    window.addEventListener("fieldforce:attendance-updated", syncRules);
     return () => {
       isMounted = false;
+      window.removeEventListener("fieldforce:data-changed", syncRules);
+      window.removeEventListener("fieldforce:attendance-updated", syncRules);
     };
-  }, [account.division]);
+  }, [account.id, account.code, account.division, workDate]);
+
+  // Cek apakah tanggal kerja adalah Hari Libur / OFF ATAU sedang tercatat SKD / Cuti / Tukar Off Pengganti
+  const workDateHoliday = useMemo(() => {
+    const reason = getNonWorkingReasonForDate(workDate, account, holidays, weeklyOffMap);
+    // Jika tanggal OFF asli sudah ditukar ke hari lain (Tukar Off Approved), user boleh absen di tanggal OFF asli
+    if (reason && reason.kind === "off" && isOriginalOffSwappedOut(workDate, account, leaveRequests)) {
+      return null;
+    }
+    return reason;
+  }, [workDate, account, holidays, weeklyOffMap, leaveRequests]);
+
+  const workDateLeaveBlock = useMemo(
+    () => getUserActiveLeaveBlockingAttendance(workDate, account, leaveRequests),
+    [workDate, account, leaveRequests]
+  );
+
+  const liveCheckInTimeStr = formatTimeStr(currentTime);
+  const earlyCheckInInfo = useMemo(
+    () => getEarlyCheckInWindowInfo(liveCheckInTimeStr, settings),
+    [liveCheckInTimeStr, settings]
+  );
+
+  const workDateBlock = useMemo(() => {
+    // 0. Blokir tanggal yang akan datang (masa depan)
+    if (workDate > todayStr) {
+      return {
+        title: "Tidak Dapat Melakukan Absen (Tanggal Belum Tiba)",
+        shortTag: "Tanggal Mendatang",
+        detail: `Tanggal ${workDate} adalah tanggal yang akan datang (hari ini ${todayStr}). Presensi tidak dapat dilakukan untuk tanggal di masa depan.`,
+      };
+    }
+    // Prioritaskan keterangan SKD / Cuti / Tukar Off agar jelas, lalu Libur Nasional / OFF
+    if (workDateLeaveBlock) {
+      return {
+        title:
+          workDateLeaveBlock.kind === "skd"
+            ? "Tidak Dapat Melakukan Absen (Sedang SKD / Sakit)"
+            : workDateLeaveBlock.kind === "off_swap"
+            ? "Tidak Dapat Melakukan Absen (Hari Libur Tukar Off)"
+            : "Tidak Dapat Melakukan Absen (Sedang Cuti Tahunan)",
+        shortTag:
+          workDateLeaveBlock.kind === "skd"
+            ? "Sedang SKD"
+            : workDateLeaveBlock.kind === "off_swap"
+            ? "Tukar Off"
+            : "Sedang Cuti",
+        detail: `Tanggal ${workDate} tercatat ${workDateLeaveBlock.label} (${workDateLeaveBlock.request.status}). Anda tidak dapat melakukan presensi pada tanggal tersebut.`,
+      };
+    }
+    if (workDateHoliday) {
+      return {
+        title: "Tidak Dapat Melakukan Absen (Hari Libur)",
+        shortTag: workDateHoliday.kind === "holiday" ? "Tanggal Merah" : "Hari OFF",
+        detail: `Tanggal ${workDate} adalah ${workDateHoliday.label}. Sistem menonaktifkan presensi pada tanggal merah / hari libur Anda.`,
+      };
+    }
+    // Blokir jika terlalu pagi (sebelum jam buka absensi H-jam)
+    if (earlyCheckInInfo.isTooEarly) {
+      return {
+        title: "Presensi Belum Dibuka (Terlalu Awal)",
+        shortTag: `Buka ${earlyCheckInInfo.openTimeStr} WIB`,
+        detail: `Saat ini pukul ${liveCheckInTimeStr} WIB. Presensi baru dibuka mulai pukul ${earlyCheckInInfo.openTimeStr} WIB (${formatEarlyWindowLabel(
+          earlyCheckInInfo.earlyCheckInMinutes
+        )} sebelum jam masuk ${settings.workStartTime.slice(0, 5)} WIB). Tunggu ${
+          earlyCheckInInfo.minutesUntilOpen
+        } menit lagi.`,
+      };
+    }
+    return null;
+  }, [
+    workDate,
+    todayStr,
+    workDateHoliday,
+    workDateLeaveBlock,
+    earlyCheckInInfo,
+    liveCheckInTimeStr,
+    settings.workStartTime,
+  ]);
 
 // Koordinat default referensi per wilayah penugasan
 const DEFAULT_AREA_COORDINATES: Record<string, { lat: number; lng: number }> = {
@@ -152,6 +276,7 @@ const DEFAULT_AREA_COORDINATES: Record<string, { lat: number; lng: number }> = {
 
   // Catatan Operasional
   const [notes, setNotes] = useState("");
+  const notesTextareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   // Foto Selfie (Hanya Realtime Kamera)
   const [selfieDataUrl, setSelfieDataUrl] = useState<string | null>(null);
@@ -177,48 +302,246 @@ const DEFAULT_AREA_COORDINATES: Record<string, { lat: number; lng: number }> = {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Hitung status otomatis berdasarkan jam realtime & master settings
-  const liveCheckInTimeStr = formatTimeStr(currentTime);
   const computedStatus = computeAttendanceStatus(liveCheckInTimeStr, settings);
 
   // Filter cakupan presensi:
-  // - Administrator & FC: bisa melihat presensi sendiri atau toggle melihat semua manpower
-  // - Role lapangan lain (MD, MDPS, Salesman): hanya melihat presensi miliknya sendiri
-  const canViewAllAttendance = account.level === "master" || account.role === "FC";
-  const [scopeFilter, setScopeFilter] = useState<"MY" | "ALL">("MY");
+  // - MD melihat semua MD, MDPS melihat semua MDPS, Salesman melihat semua Salesman, dst.
+  // - FC dapat melihat FC + MD + MDPS + Salesman (filter multiple, default hanya divisinya sendiri "FC")
+  // - Administrator dapat melihat seluruh divisi operasional
+  const isFcOrAdmin = account.level === "master" || account.role === "FC";
+
+  const [selectedDivisions, setSelectedDivisions] = useState<OperationalRole[]>(() => {
+    if (account.level === "master") return ["FC", "MD", "MDPS", "Salesman"];
+    if (account.role === "FC") return ["FC"];
+    return [account.role];
+  });
+  const [scopeFilter, setScopeFilter] = useState<"DIV" | "MY">("DIV");
+  const [filterStartDate, setFilterStartDate] = useState<string>(todayStr);
+  const [filterEndDate, setFilterEndDate] = useState<string>(todayStr);
+  const [areaFilter, setAreaFilter] = useState<string>("ALL");
+  const [selectedEmployee, setSelectedEmployee] = useState<string>("ALL");
+  const [allAccounts, setAllAccounts] = useState<DemoAccount[]>([]);
+  const [rangeAttendanceList, setRangeAttendanceList] = useState<LiveAttendanceItem[]>(liveList);
+  const [loadingRangeList, setLoadingRangeList] = useState(false);
+
+  useEffect(() => {
+    if (account.level === "master") {
+      setSelectedDivisions(["FC", "MD", "MDPS", "Salesman"]);
+    } else if (account.role === "FC") {
+      setSelectedDivisions(["FC"]);
+    } else {
+      setSelectedDivisions([account.role]);
+    }
+    setScopeFilter("DIV");
+    setAreaFilter("ALL");
+    setSelectedEmployee("ALL");
+  }, [account.level, account.role]);
+
+  const activeDivisions = useMemo<OperationalRole[]>(() => {
+    if (!isFcOrAdmin) return [account.role];
+    return selectedDivisions.length > 0 ? selectedDivisions : ["FC"];
+  }, [isFcOrAdmin, account.role, selectedDivisions]);
+
+  const toggleDivision = (div: OperationalRole) => {
+    if (!isFcOrAdmin) return;
+    setSelectedDivisions((prev) => {
+      if (prev.includes(div)) {
+        if (prev.length === 1) return prev;
+        return prev.filter((d) => d !== div);
+      }
+      return [...prev, div];
+    });
+    setSelectedEmployee("ALL");
+  };
+
+  const selectAllDivisions = () => {
+    if (!isFcOrAdmin) return;
+    setSelectedDivisions(["FC", "MD", "MDPS", "Salesman"]);
+    setSelectedEmployee("ALL");
+  };
+
+  // Muat daftar karyawan untuk dropdown search (sesuai divisi yang boleh dilihat)
+  useEffect(() => {
+    let mounted = true;
+    void fetchAllAccounts().then((list) => {
+      if (mounted) setAllAccounts(list);
+    });
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  // Muat presensi berdasarkan rentang tanggal filter
+  const loadRangeAttendance = useCallback(async () => {
+    setLoadingRangeList(true);
+    try {
+      const data = await fetchAttendanceByDateRange(filterStartDate, filterEndDate);
+      setRangeAttendanceList(data);
+    } catch (err) {
+      console.warn("Gagal memuat presensi rentang tanggal:", err);
+      setRangeAttendanceList(liveList);
+    } finally {
+      setLoadingRangeList(false);
+    }
+  }, [filterStartDate, filterEndDate, liveList]);
+
+  useEffect(() => {
+    void loadRangeAttendance();
+  }, [loadRangeAttendance]);
+
+  useEffect(() => {
+    const syncRange = () => void loadRangeAttendance();
+    window.addEventListener("fieldforce:attendance-updated", syncRange);
+    window.addEventListener("fieldforce:data-changed", syncRange);
+    return () => {
+      window.removeEventListener("fieldforce:attendance-updated", syncRange);
+      window.removeEventListener("fieldforce:data-changed", syncRange);
+    };
+  }, [loadRangeAttendance]);
+
+  const areaFilterOptions = useMemo(() => {
+    const dynamicAreas = [
+      ...allAccounts.filter((a) => a.level !== "master").map((a) => a.area),
+      ...rangeAttendanceList.map((r) => r.area),
+    ];
+    return getAreaOptions(dynamicAreas);
+  }, [allAccounts, rangeAttendanceList]);
+
+  const employeeOptions = useMemo<EmployeeOption[]>(() => {
+    const seen = new Set<string>();
+    const opts: EmployeeOption[] = [];
+    const areaLower = areaFilter.trim().toLowerCase();
+    allAccounts
+      .filter((a) => {
+        if (a.level === "master" || !activeDivisions.includes(a.role)) return false;
+        if (areaFilter !== "ALL" && (a.area || "").trim().toLowerCase() !== areaLower) return false;
+        return true;
+      })
+      .forEach((a) => {
+        const key = (a.code || a.username || a.name).toLowerCase();
+        if (seen.has(key)) return;
+        seen.add(key);
+        opts.push({
+          value: a.code || a.username || a.name,
+          label: a.name,
+          sublabel: `${a.area || "-"}${a.code ? ` • ${a.code}` : ""}`,
+          role: a.role,
+        });
+      });
+    // Sertakan nama yang muncul di data presensi divisi aktif namun belum ada di daftar akun
+    rangeAttendanceList.forEach((item) => {
+      if (!activeDivisions.includes(item.role as OperationalRole)) return;
+      if (areaFilter !== "ALL" && (item.area || "").trim().toLowerCase() !== areaLower) return;
+      const key = (item.userCode || item.name).toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      opts.push({
+        value: item.userCode || item.name,
+        label: item.name,
+        sublabel: `${item.area || "-"}${item.userCode ? ` • ${item.userCode}` : ""}`,
+        role: item.role,
+      });
+    });
+    return opts.sort((a, b) => a.label.localeCompare(b.label));
+  }, [allAccounts, rangeAttendanceList, activeDivisions, areaFilter]);
 
   const isCurrentUserRecord = useCallback(
     (item: LiveAttendanceItem) => {
       const activeCode = (account.code || account.id || "").toLowerCase().trim();
+      const activeUser = (account.username || "").toLowerCase().trim();
       const activeName = (account.name || "").toLowerCase().trim();
       const itemCode = (item.userCode || "").toLowerCase().trim();
       const itemName = (item.name || "").toLowerCase().trim();
 
       if (itemCode && activeCode && itemCode === activeCode) return true;
-      if (itemName && activeName && (itemName === activeName || itemName.includes(activeName) || activeName.includes(itemName))) return true;
+      if (itemCode && activeUser && itemCode === activeUser) return true;
+      if (itemName && activeName && itemName === activeName) return true;
       if (item.userId && account.id && item.userId === account.id) return true;
       return false;
     },
-    [account.code, account.id, account.name]
+    [account.code, account.username, account.id, account.name]
   );
 
   const myAttendanceList = useMemo(() => {
-    return liveList.filter(isCurrentUserRecord);
-  }, [liveList, isCurrentUserRecord]);
+    return rangeAttendanceList.filter(isCurrentUserRecord);
+  }, [rangeAttendanceList, isCurrentUserRecord]);
+
+  const divisionCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    rangeAttendanceList.forEach((item) => {
+      counts[item.role] = (counts[item.role] || 0) + 1;
+    });
+    return counts;
+  }, [rangeAttendanceList]);
+
+  const divisionAttendanceList = useMemo(() => {
+    const allowed = isFcOrAdmin ? activeDivisions : ([account.role] as OperationalRole[]);
+    return rangeAttendanceList.filter((item) => {
+      if (allowed.includes(item.role as OperationalRole)) return true;
+      // Fallback: cocokan via akun terdaftar bila role di record berbeda case
+      const matchAcc = allAccounts.find(
+        (a) =>
+          (item.userCode && a.code && a.code.toLowerCase() === item.userCode.toLowerCase()) ||
+          a.name.toLowerCase() === item.name.toLowerCase()
+      );
+      if (matchAcc && allowed.includes(matchAcc.role)) return true;
+      return false;
+    });
+  }, [isFcOrAdmin, activeDivisions, account.role, rangeAttendanceList, allAccounts]);
 
   const displayedList = useMemo(() => {
-    if (!canViewAllAttendance || scopeFilter === "MY") {
-      return myAttendanceList;
+    let base: LiveAttendanceItem[];
+    if (scopeFilter === "MY") {
+      base = myAttendanceList;
+    } else {
+      base = divisionAttendanceList;
+      if (areaFilter !== "ALL") {
+        const areaLower = areaFilter.trim().toLowerCase();
+        base = base.filter((item) => (item.area || "").trim().toLowerCase() === areaLower);
+      }
+      if (selectedEmployee !== "ALL") {
+        const selLower = selectedEmployee.toLowerCase();
+        const matchedAccount = allAccounts.find(
+          (a) =>
+            (a.code && a.code.toLowerCase() === selLower) ||
+            (a.username && a.username.toLowerCase() === selLower) ||
+            a.name.toLowerCase() === selLower
+        );
+        base = base.filter((item) => {
+          const itemCode = (item.userCode || "").toLowerCase();
+          const itemName = (item.name || "").toLowerCase();
+          if (itemCode && itemCode === selLower) return true;
+          if (itemName && itemName === selLower) return true;
+          if (matchedAccount) {
+            if (matchedAccount.code && itemCode === matchedAccount.code.toLowerCase()) return true;
+            if (matchedAccount.username && itemCode === matchedAccount.username.toLowerCase()) return true;
+            if (itemName === matchedAccount.name.toLowerCase()) return true;
+          }
+          return false;
+        });
+      }
     }
-    return liveList;
-  }, [canViewAllAttendance, scopeFilter, myAttendanceList, liveList]);
 
-  // Muat foto thumbnail untuk tabel dari local storage
+    return [...base].sort(compareAttendanceDesc);
+  }, [scopeFilter, myAttendanceList, divisionAttendanceList, areaFilter, selectedEmployee, allAccounts]);
+
+  const isSingleDayFilter = filterStartDate === filterEndDate;
+  const rangeLabelText = isSingleDayFilter
+    ? filterStartDate
+    : `${filterStartDate} s/d ${filterEndDate}`;
+
+  // Muat foto thumbnail / lampiran untuk tabel dari local storage (selfie & media)
   useEffect(() => {
     displayedList.forEach((item) => {
       if (item.selfiePath && !tablePhotoMap[item.selfiePath]) {
-        void getSelfieLocally(item.selfiePath).then((url) => {
+        const path = item.selfiePath;
+        if (path.startsWith("data:") || path.startsWith("http") || path.startsWith("blob:")) {
+          return;
+        }
+        void Promise.all([getSelfieLocally(path), getMediaLocally(path)]).then(([sUrl, mUrl]) => {
+          const url = sUrl || mUrl;
           if (url) {
-            setTablePhotoMap((prev) => ({ ...prev, [item.selfiePath!]: url }));
+            setTablePhotoMap((prev) => ({ ...prev, [path]: url }));
           }
         });
       }
@@ -565,14 +888,85 @@ const DEFAULT_AREA_COORDINATES: Record<string, { lat: number; lng: number }> = {
     handleGetLiveGps();
   }, [handleGetLiveGps]);
 
-  // 4. SUBMIT / SIMPAN KE SUPABASE & LOCAL STORAGE (BISA BERKALI-KALI)
+  // 4. SUBMIT / SIMPAN KE SUPABASE & LOCAL STORAGE (BLOKIR SAAT HARI LIBUR / OFF / SKD / CUTI)
+  const isLateNoteRequired =
+    computedStatus.statusKey === "alert" || computedStatus.statusKey === "warning";
+
+  const roleNotesPlaceholder =
+    account.role === "MD" || account.role === "MDPS"
+      ? "Contoh: Kunjungan toko pertama, cek display & stok rak promo."
+      : account.role === "Salesman"
+      ? "Contoh: Kunjungan outlet pertama, follow-up order & program SKP."
+      : account.role === "FC"
+      ? "Contoh: Monitoring area & supervisi manpower lapangan."
+      : "Contoh: Keterangan aktivitas kunjungan lapangan.";
+
+  const hasCheckedInSelectedWorkDate = useMemo(() => {
+    const codes = [account.code, account.username, account.id]
+      .filter(Boolean)
+      .map((c) => String(c).toLowerCase());
+    const nameLower = account.name.toLowerCase();
+    const combined = [...liveList, ...rangeAttendanceList];
+    return combined.some(
+      (r) =>
+        (r.workDate || todayStr) === workDate &&
+        ((r.userCode && codes.includes(r.userCode.toLowerCase())) ||
+          r.name.toLowerCase() === nameLower)
+    );
+  }, [liveList, rangeAttendanceList, workDate, todayStr, account]);
+
   const handleSaveAttendance = async () => {
+    if (workDateBlock) {
+      onToast(workDateBlock.detail);
+      return;
+    }
+    if (isLateNoteRequired && notes.trim().length < 3) {
+      onToast(
+        `Status ${computedStatus.label}: Alasan keterlambatan wajib diisi (minimal 3 karakter) sebelum simpan presensi!`
+      );
+      notesTextareaRef.current?.focus();
+      return;
+    }
     setSubmitting(true);
     try {
+      // Validasi live ke Supabase sebelum insert (aturan jam masuk terbaru + SKD/Cuti terbaru)
+      const [freshSettings, freshLeaves] = await Promise.all([
+        fetchAttendanceSettings(account.division),
+        fetchLeaveRequests(),
+      ]);
+      if (freshSettings) setSettings(freshSettings);
+      setLeaveRequests(freshLeaves);
+
+      const nowCheck = new Date();
+      const liveTimeNow = formatTimeStr(nowCheck);
+      const liveEarlyCheck = getEarlyCheckInWindowInfo(
+        liveTimeNow,
+        freshSettings || settings
+      );
+      if (liveEarlyCheck.isTooEarly) {
+        onToast(
+          `Presensi belum dibuka! Saat ini ${liveTimeNow} WIB, baru dibuka mulai ${liveEarlyCheck.openTimeStr} WIB (${formatEarlyWindowLabel(
+            liveEarlyCheck.earlyCheckInMinutes
+          )} sebelum ${(freshSettings || settings).workStartTime.slice(0, 5)} WIB).`
+        );
+        return;
+      }
+
+      const liveBlock = getUserActiveLeaveBlockingAttendance(workDate, account, freshLeaves);
+      if (liveBlock) {
+        onToast(
+          `Tidak dapat absen! Tanggal ${workDate} tercatat ${liveBlock.label} (${liveBlock.request.status}).`
+        );
+        return;
+      }
       const userCode = account.code || account.id;
-      const now = new Date();
-      const exactCheckInTime = formatTimeStr(now);
-      const finalStatus = computedStatus.statusKey;
+      const now = nowCheck;
+      const exactCheckInTime = liveTimeNow;
+      const liveComputedStatus = computeAttendanceStatus(
+        exactCheckInTime,
+        freshSettings || settings
+      );
+      const finalStatus = liveComputedStatus.statusKey;
 
       // 1. Simpan foto selfie ke local storage (IndexedDB) jika ada
       let savedPath = selfieKey;
@@ -631,26 +1025,17 @@ const DEFAULT_AREA_COORDINATES: Record<string, { lat: number; lng: number }> = {
     }
   };
 
-  // Hapus data presensi dari Supabase (berdasarkan ID spesifik)
-  const handleDeleteAttendance = async (id?: string, userCode?: string) => {
-    if (!window.confirm("Yakin ingin menghapus data presensi ini dari Supabase?")) return;
-    try {
-      const targetCode = userCode || account.code || account.id;
-      const res = await deleteAttendanceRecord(id, targetCode, workDate);
-      if (res.success) {
-        onToast("Data presensi berhasil dihapus dari Supabase!");
-        await onRefresh();
-      } else {
-        onToast(res.error || "Gagal menghapus presensi");
-      }
-    } catch (err: any) {
-      onToast("Error hapus presensi: " + (err?.message || err));
-    }
-  };
-
-  // Edit catatan cepat
+  // Edit catatan cepat (data presensi tidak dapat dihapus sesuai kebijakan operasional)
   const handleQuickEdit = async (item: LiveAttendanceItem) => {
-    const newNote = window.prompt(`Ubah catatan presensi untuk ${item.name}:`, item.note);
+    const newNote = await appPrompt({
+      tone: "info",
+      title: `Ubah Catatan Presensi`,
+      message: `Perbarui catatan kunjungan / keterangan untuk ${item.name} (${item.workDate || todayStr} • ${item.checkInFull || item.checkIn} WIB):`,
+      defaultValue: item.note || "",
+      inputType: "textarea",
+      placeholder: "Ketik catatan presensi...",
+      confirmLabel: "Simpan Catatan",
+    });
     if (newNote === null || newNote === item.note) return;
     if (!item.id) {
       onToast("ID presensi tidak valid di Supabase");
@@ -674,7 +1059,7 @@ const DEFAULT_AREA_COORDINATES: Record<string, { lat: number; lng: number }> = {
           : null)
       : null;
     if (!photoUrl && item.selfiePath) {
-      photoUrl = await getSelfieLocally(item.selfiePath);
+      photoUrl = (await getSelfieLocally(item.selfiePath)) || (await getMediaLocally(item.selfiePath));
       const resolved = photoUrl;
       if (resolved) {
         setTablePhotoMap((prev) => ({ ...prev, [item.selfiePath!]: resolved }));
@@ -701,6 +1086,42 @@ const DEFAULT_AREA_COORDINATES: Record<string, { lat: number; lng: number }> = {
           </div>
         </div>
 
+        {/* PERINGATAN & BLOKIR ABSEN SAAT HARI LIBUR / TANGGAL MERAH / OFF / SKD / CUTI */}
+        {workDateBlock ? (
+          <div className="holiday-block-banner" style={{ marginTop: 12 }}>
+            <AlertTriangle size={18} style={{ flexShrink: 0 }} />
+            <div>
+              <strong>{workDateBlock.title}</strong>
+              <p>{workDateBlock.detail}</p>
+            </div>
+          </div>
+        ) : !hasCheckedInSelectedWorkDate ? (
+          <div
+            style={{
+              marginTop: 12,
+              padding: "10px 14px",
+              borderRadius: 10,
+              background: "#fffbeb",
+              border: "1px solid #fde68a",
+              color: "#92400e",
+              display: "flex",
+              alignItems: "center",
+              gap: 10,
+              fontSize: 12.5,
+            }}
+          >
+            <Clock size={17} style={{ flexShrink: 0, color: "#d97706" }} />
+            <div>
+              <strong>Reminder Belum Check-In ({workDate}):</strong>{" "}
+              <span>
+                Anda belum mencatat presensi pada tanggal kerja ini. Silakan ambil foto selfie
+                {isLateNoteRequired ? ", isi alasan keterlambatan," : ""} lalu klik{" "}
+                <strong>Simpan Presensi ke Supabase</strong>.
+              </span>
+            </div>
+          </div>
+        ) : null}
+
         {/* GRID DUA KOLOM: KIRI FORM INPUT, KANAN KAMERA & FOTO */}
         <div className="checkin-two-col-grid">
           {/* KOLOM KIRI: INPUT METADATA, WAKTU OTOMATIS, GPS, STATUS OTOMATIS */}
@@ -724,8 +1145,20 @@ const DEFAULT_AREA_COORDINATES: Record<string, { lat: number; lng: number }> = {
                 </label>
                 <input
                   type="date"
+                  max={todayStr}
                   value={workDate}
-                  onChange={(e) => setWorkDate(e.target.value)}
+                  onChange={(e) => {
+                    const picked = e.target.value;
+                    if (!picked) return;
+                    if (picked > todayStr) {
+                      onToast(
+                        `Tidak dapat memilih tanggal ${picked} karena masih akan datang (hari ini ${todayStr}).`
+                      );
+                      setWorkDate(picked);
+                      return;
+                    }
+                    setWorkDate(picked);
+                  }}
                   className="input-field"
                 />
               </div>
@@ -929,22 +1362,60 @@ const DEFAULT_AREA_COORDINATES: Record<string, { lat: number; lng: number }> = {
                 <div className="auto-status-footer-rule">
                   <Info size={12} className="text-muted" />
                   <small>
-                    <strong>Master Rule:</strong> Jam Masuk {settings.workStartTime.slice(0, 5)} WIB • Toleransi Safe &le; {settings.safeGraceMinutes} mnt • Alert &gt; {settings.alertThresholdMinutes} mnt • Warning &gt; {settings.warningThresholdMinutes} mnt (setengah jam).
+                    <strong>Master Rule:</strong>{" "}
+                    {settings.earlyCheckInMinutes > 0
+                      ? `Buka ${earlyCheckInInfo.openTimeStr} WIB (${formatEarlyWindowLabel(settings.earlyCheckInMinutes)}) • `
+                      : ""}
+                    Jam Masuk {settings.workStartTime.slice(0, 5)} WIB • Toleransi Safe &le; {settings.safeGraceMinutes} mnt • Alert &gt; {settings.alertThresholdMinutes} mnt • Warning &gt; {settings.warningThresholdMinutes} mnt.
                   </small>
                 </div>
               </div>
             </div>
 
-            {/* 5. CATATAN / KETERANGAN */}
+            {/* 5. CATATAN / KETERANGAN (WAJIB SAAT TERLAMBAT ALERT/WARNING) */}
             <div className="input-group">
-              <label>Catatan / Keterangan Kunjungan / Alasan:</label>
+              <label style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+                <span>
+                  Catatan / Keterangan Kunjungan ({account.role}):
+                </span>
+                {isLateNoteRequired && (
+                  <span
+                    style={{
+                      fontSize: 11,
+                      fontWeight: 700,
+                      color: "#be123c",
+                      background: "#fff1f2",
+                      border: "1px solid #fecdd3",
+                      padding: "2px 8px",
+                      borderRadius: 999,
+                    }}
+                  >
+                    Wajib diisi (Alasan Keterlambatan)
+                  </span>
+                )}
+              </label>
               <textarea
+                ref={notesTextareaRef}
                 rows={2}
-                placeholder="Contoh: Kunjungan toko pertama, display rak promo aman."
+                placeholder={
+                  isLateNoteRequired
+                    ? "Wajib jelaskan alasan keterlambatan (contoh: macet di jalan / kendala kendaraan / koordinasi toko)..."
+                    : roleNotesPlaceholder
+                }
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
                 className="input-field"
+                style={
+                  isLateNoteRequired && notes.trim().length < 3
+                    ? { borderColor: "#f43f5e", background: "#fffbfb" }
+                    : undefined
+                }
               />
+              {isLateNoteRequired && notes.trim().length < 3 && (
+                <small style={{ color: "#be123c", fontSize: 11.5, marginTop: 3, display: "block" }}>
+                  Status saat ini <strong>{computedStatus.label}</strong>. Mohon isi alasan keterlambatan minimal 3 karakter sebelum menyimpan presensi.
+                </small>
+              )}
             </div>
           </div>
 
@@ -1087,13 +1558,19 @@ const DEFAULT_AREA_COORDINATES: Record<string, { lat: number; lng: number }> = {
               <button
                 type="button"
                 className="btn-save-attendance-full"
-                disabled={submitting}
+                disabled={submitting || Boolean(workDateBlock)}
                 onClick={handleSaveAttendance}
+                title={workDateBlock ? workDateBlock.detail : undefined}
               >
                 {submitting ? (
                   <>
                     <RefreshCw size={18} className="spin-icon" />
                     Menyimpan ke Supabase...
+                  </>
+                ) : workDateBlock ? (
+                  <>
+                    <AlertTriangle size={18} />
+                    Tidak Bisa Absen ({workDateBlock.shortTag})
                   </>
                 ) : (
                   <>
@@ -1107,61 +1584,218 @@ const DEFAULT_AREA_COORDINATES: Record<string, { lat: number; lng: number }> = {
         </div>
       </article>
 
-      {/* CARD 2: TABEL DATA PRESENSI HARI INI DI SUPABASE */}
+      {/* CARD 2: TABEL DATA PRESENSI DI SUPABASE */}
       <article className="panel attendance-live-table-panel" style={{ marginTop: "24px" }}>
-        <div className="panel-top-row">
+        <div className="panel-top-row" style={{ flexWrap: "wrap", gap: "12px" }}>
           <div>
             <h2 className="panel-title">
-              {!canViewAllAttendance || scopeFilter === "MY"
-                ? `Data Presensi Saya Hari Ini (${workDate})`
-                : `Data Presensi Seluruh Manpower (${workDate})`}
+              {scopeFilter === "MY"
+                ? `Data Presensi Saya (${rangeLabelText})`
+                : isFcOrAdmin
+                ? `Data Presensi Divisi ${activeDivisions.join(", ")} (${rangeLabelText})`
+                : `Data Presensi Divisi ${account.role} (${rangeLabelText})`}
             </h2>
             <p className="panel-subtext">
-              {!canViewAllAttendance || scopeFilter === "MY"
-                ? `Daftar seluruh riwayat check-in kehadiran ${account.name} hari ini yang tersinkronisasi realtime dengan database Supabase.`
-                : `Daftar presensi seluruh manpower lapangan tersinkronisasi realtime dengan database Supabase.`}
+              {scopeFilter === "MY"
+                ? `Daftar riwayat check-in kehadiran ${account.name} yang tersinkronisasi realtime dengan database Supabase.`
+                : isFcOrAdmin
+                ? `Monitoring presensi divisi ${activeDivisions.join(", ")} (default FC; klik chip divisi lain untuk filter multiple). Data presensi bersifat permanen dan tidak dapat dihapus.`
+                : `Daftar riwayat presensi seluruh karyawan divisi ${account.role}. Data presensi bersifat permanen dan tidak dapat dihapus.`}
             </p>
           </div>
 
           <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
-            {/* Opsi Tab Scope untuk Administrator & FC */}
-            {canViewAllAttendance && (
-              <div className="role-tabs-segmented" style={{ margin: 0 }}>
-                <button
-                  type="button"
-                  className={scopeFilter === "MY" ? "active" : ""}
-                  onClick={() => setScopeFilter("MY")}
-                >
-                  Presensi Saya ({myAttendanceList.length})
-                </button>
-                <button
-                  type="button"
-                  className={scopeFilter === "ALL" ? "active" : ""}
-                  onClick={() => setScopeFilter("ALL")}
-                >
-                  Semua Manpower ({liveList.length})
-                </button>
-              </div>
-            )}
+            <div className="role-tabs-segmented" style={{ margin: 0 }}>
+              <button
+                type="button"
+                className={scopeFilter === "DIV" ? "active" : ""}
+                onClick={() => setScopeFilter("DIV")}
+              >
+                {isFcOrAdmin
+                  ? `Divisi Terpilih (${divisionAttendanceList.length})`
+                  : `Divisi ${account.role} (${divisionAttendanceList.length})`}
+              </button>
+              <button
+                type="button"
+                className={scopeFilter === "MY" ? "active" : ""}
+                onClick={() => setScopeFilter("MY")}
+              >
+                Presensi Saya ({myAttendanceList.length})
+              </button>
+            </div>
 
             <span className="count-pill">
-              {!canViewAllAttendance || scopeFilter === "MY"
-                ? `${displayedList.length} Waktu Check-In Terdata`
-                : `${displayedList.length} Manpower Terdata`}
+              {displayedList.length} Check-In Terdata
             </span>
             <button
               type="button"
               className="btn-soft-action"
               style={{ fontSize: "11px", padding: "6px 12px", gap: "6px" }}
               onClick={async () => {
-                await onRefresh();
+                await Promise.all([onRefresh(), loadRangeAttendance()]);
                 onToast("Data presensi Supabase berhasil di-refresh!");
               }}
             >
-              <RefreshCw size={13} /> Refresh
+              <RefreshCw size={13} className={loadingRangeList ? "spin-icon" : ""} /> Refresh
             </button>
           </div>
         </div>
+
+        {/* Filter Bar: Rentang Tanggal (semua role) + Dropdown Search Nama Karyawan (khusus FC & Administrator) */}
+        <div className="attendance-filter-toolbar">
+          <div className="att-filter-group">
+            <label htmlFor="att-start-date">Dari Tanggal</label>
+            <input
+              id="att-start-date"
+              type="date"
+              className="select-pill-compact"
+              value={filterStartDate}
+              onChange={(e) => {
+                const next = e.target.value;
+                setFilterStartDate(next);
+                if (filterEndDate < next) setFilterEndDate(next);
+              }}
+            />
+          </div>
+
+          <div className="att-filter-group">
+            <label htmlFor="att-end-date">Sampai Tanggal</label>
+            <input
+              id="att-end-date"
+              type="date"
+              className="select-pill-compact"
+              value={filterEndDate}
+              min={filterStartDate}
+              onChange={(e) => setFilterEndDate(e.target.value)}
+            />
+          </div>
+
+          {scopeFilter === "DIV" && (
+            <>
+              <div className="att-filter-group" style={{ minWidth: 195 }}>
+                <label htmlFor="att-area-filter">Area</label>
+                <SearchableSelect
+                  id="att-area-filter"
+                  compact
+                  clearable
+                  icon={<MapPin size={13} />}
+                  value={areaFilter}
+                  onChange={(val) => {
+                    setAreaFilter(val);
+                    setSelectedEmployee("ALL");
+                  }}
+                  placeholder="Cari area..."
+                  options={[
+                    { value: "ALL", label: "Semua Area" },
+                    ...areaFilterOptions.map((a) => ({ value: a, label: a })),
+                  ]}
+                />
+              </div>
+
+              <div className="att-filter-group att-filter-employee">
+                <label>Nama Karyawan</label>
+                <SearchableEmployeeSelect
+                  options={employeeOptions}
+                  value={selectedEmployee}
+                  onChange={setSelectedEmployee}
+                  placeholder="Ketik nama / area / kode karyawan..."
+                  allLabel={
+                    isFcOrAdmin
+                      ? `Semua (${activeDivisions.join(", ")})`
+                      : `Semua Divisi ${account.role}`
+                  }
+                />
+              </div>
+            </>
+          )}
+
+          <div className="att-filter-quick-btns">
+            <button
+              type="button"
+              className="quick-off-pill"
+              onClick={() => {
+                setFilterStartDate(todayStr);
+                setFilterEndDate(todayStr);
+              }}
+            >
+              Hari Ini
+            </button>
+            <button
+              type="button"
+              className="quick-off-pill"
+              onClick={() => {
+                const d = new Date();
+                d.setDate(d.getDate() - 6);
+                setFilterStartDate(d.toISOString().split("T")[0]);
+                setFilterEndDate(todayStr);
+              }}
+            >
+              7 Hari
+            </button>
+            <button
+              type="button"
+              className="quick-off-pill"
+              onClick={() => {
+                const now = new Date();
+                const first = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-01`;
+                setFilterStartDate(first);
+                setFilterEndDate(todayStr);
+              }}
+            >
+              Bulan Ini
+            </button>
+            {(selectedEmployee !== "ALL" || areaFilter !== "ALL") && (
+              <button
+                type="button"
+                className="quick-off-pill reset"
+                onClick={() => {
+                  setAreaFilter("ALL");
+                  setSelectedEmployee("ALL");
+                }}
+              >
+                Reset Filter
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Multi-select Division Filter Chips (FC default FC, bisa klik tambah MD/MDPS/Salesman; non-FC terkunci ke divisinya) */}
+        {scopeFilter === "DIV" && (
+          <div style={{ marginBottom: 14, display: "flex", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+            {isFcOrAdmin ? (
+              <div className="multi-div-filter-wrap">
+                <span className="multi-div-label">Divisi (bisa pilih lebih dari 1):</span>
+                {(["FC", "MD", "MDPS", "Salesman"] as OperationalRole[]).map((div) => {
+                  const active = selectedDivisions.includes(div);
+                  return (
+                    <button
+                      key={div}
+                      type="button"
+                      className={`multi-div-chip ${active ? "active" : ""}`}
+                      onClick={() => toggleDivision(div)}
+                      aria-pressed={active}
+                    >
+                      <span className="multi-div-check">{active ? "✓" : "+"}</span>
+                      <span>{div}</span>
+                      <small>{divisionCounts[div] || 0}</small>
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  className="multi-div-chip all-btn"
+                  onClick={selectAllDivisions}
+                >
+                  Pilih Semua
+                </button>
+              </div>
+            ) : (
+              <span className="multi-div-locked-badge">
+                Divisi Anda: <strong>{account.role}</strong> ({divisionAttendanceList.length} presensi pada rentang ini)
+              </span>
+            )}
+          </div>
+        )}
 
         <div className="table-scroll">
           <table className="attendance-styled-table">
@@ -1169,9 +1803,9 @@ const DEFAULT_AREA_COORDINATES: Record<string, { lat: number; lng: number }> = {
               <tr>
                 <th style={{ width: "65px", textAlign: "center" }}>Foto Selfie</th>
                 <th>Nama Manpower</th>
-                <th>Role & Divisi</th>
+                <th>Role &amp; Divisi</th>
                 <th>Area</th>
-                <th>Jam Check-In</th>
+                <th>Tanggal &amp; Jam</th>
                 <th>Titik Lokasi GPS</th>
                 <th>Status</th>
                 <th>Catatan</th>
@@ -1185,9 +1819,11 @@ const DEFAULT_AREA_COORDINATES: Record<string, { lat: number; lng: number }> = {
                     <div className="empty-attendance-box">
                       <Clock size={28} className="text-muted" />
                       <p>
-                        {!canViewAllAttendance || scopeFilter === "MY"
-                          ? `Anda (${account.name}) belum memiliki data presensi untuk tanggal ${workDate} di database Supabase.`
-                          : `Belum ada data presensi untuk tanggal ${workDate} di database Supabase.`}
+                        {scopeFilter === "MY"
+                          ? `Anda (${account.name}) belum memiliki data presensi pada rentang ${rangeLabelText} di database Supabase.`
+                          : `Belum ada data presensi untuk divisi ${activeDivisions.join(", ")} pada rentang ${rangeLabelText}${
+                              selectedEmployee !== "ALL" ? ` untuk karyawan terpilih` : ""
+                            }.`}
                       </p>
                       <small>Gunakan form di atas lalu klik "Simpan Presensi ke Supabase".</small>
                     </div>
@@ -1201,12 +1837,27 @@ const DEFAULT_AREA_COORDINATES: Record<string, { lat: number; lng: number }> = {
                         ? r.selfiePath
                         : null)
                     : null;
+                  const isPdfAttachment = Boolean(photoUrl && photoUrl.startsWith("data:application/pdf"));
+                  const isAdj = isAdjustmentAttendanceRecord(r);
+                  const isSuperseded = isSupersededByAdjustment(r, rangeAttendanceList);
 
                   return (
-                    <tr key={r.id || `${r.name}-${r.checkIn}-${idx}`}>
-                      {/* 1. THUMBNAIL FOTO SELFIE */}
+                    <tr
+                      key={r.id || `${r.name}-${r.checkIn}-${idx}`}
+                      className={isSuperseded ? "attendance-row-superseded" : undefined}
+                    >
+                      {/* 1. THUMBNAIL FOTO SELFIE / BUKTI PDF */}
                       <td style={{ textAlign: "center" }}>
-                        {photoUrl ? (
+                        {photoUrl && isPdfAttachment ? (
+                          <button
+                            type="button"
+                            className="thumbnail-photo-btn pdf-thumb"
+                            title="Lampiran PDF Adjustment — Klik untuk lihat"
+                            onClick={() => handleOpenPhotoPreview(r)}
+                          >
+                            <FileText size={16} />
+                          </button>
+                        ) : photoUrl ? (
                           <button
                             type="button"
                             className="thumbnail-photo-btn"
@@ -1246,10 +1897,12 @@ const DEFAULT_AREA_COORDINATES: Record<string, { lat: number; lng: number }> = {
                       {/* 4. AREA */}
                       <td>{r.area}</td>
 
-                      {/* 5. JAM CHECK-IN */}
+                      {/* 5. TANGGAL & JAM CHECK-IN */}
                       <td>
-                        <strong>{r.checkIn}</strong>
-                        <small style={{ color: "#64748b", display: "block", fontSize: "10px" }}>WIB</small>
+                        <strong>{r.checkInFull || r.checkIn} WIB</strong>
+                        <small style={{ color: "#64748b", display: "block", fontSize: "10.5px" }}>
+                          {r.workDate || workDate}
+                        </small>
                       </td>
 
                       {/* 6. LOKASI GPS */}
@@ -1274,9 +1927,13 @@ const DEFAULT_AREA_COORDINATES: Record<string, { lat: number; lng: number }> = {
 
                       {/* 7. STATUS OTOMATIS */}
                       <td>
-                        <span className={`status-badge-custom ${r.rawStatus || "great"}`}>
-                          {r.status}
-                        </span>
+                        <div style={{ display: "flex", flexDirection: "column", gap: 4, alignItems: "flex-start" }}>
+                          <span className={`status-badge-custom ${r.rawStatus || "great"}`}>
+                            {r.status}
+                          </span>
+                          {isAdj && <span className="adj-badge-pill active">Adjustment</span>}
+                          {isSuperseded && <span className="adj-badge-pill superseded">Terkoreksi</span>}
+                        </div>
                       </td>
 
                       {/* 8. CATATAN */}
@@ -1297,25 +1954,15 @@ const DEFAULT_AREA_COORDINATES: Record<string, { lat: number; lng: number }> = {
                               <Eye size={12} />
                             </button>
                           )}
-                          {(isCurrentUserRecord(r) || account.level === "admin" || account.level === "master") && (
-                            <>
-                              <button
-                                type="button"
-                                className="btn-table-action"
-                                title="Edit Catatan (UPDATE di Supabase)"
-                                onClick={() => handleQuickEdit(r)}
-                              >
-                                <Edit2 size={12} />
-                              </button>
-                              <button
-                                type="button"
-                                className="btn-table-action danger"
-                                title="Hapus Baris (DELETE dari Supabase)"
-                                onClick={() => handleDeleteAttendance(r.id, r.userCode)}
-                              >
-                                <Trash2 size={12} />
-                              </button>
-                            </>
+                          {(isCurrentUserRecord(r) || isFcOrAdmin) && (
+                            <button
+                              type="button"
+                              className="btn-table-action"
+                              title="Edit Catatan (UPDATE di Supabase)"
+                              onClick={() => handleQuickEdit(r)}
+                            >
+                              <Edit2 size={12} />
+                            </button>
                           )}
                         </div>
                       </td>
@@ -1333,9 +1980,9 @@ const DEFAULT_AREA_COORDINATES: Record<string, { lat: number; lng: number }> = {
             <div className="empty-attendance-box">
               <Clock size={28} className="text-muted" />
               <p>
-                {account.level === "user" || scopeFilter === "MY"
-                  ? `Anda (${account.name}) belum memiliki data presensi untuk tanggal ${workDate} di database Supabase.`
-                  : `Belum ada data presensi untuk tanggal ${workDate} di database Supabase.`}
+                {scopeFilter === "MY"
+                  ? `Anda (${account.name}) belum memiliki data presensi pada rentang ${rangeLabelText} di database Supabase.`
+                  : `Belum ada data presensi untuk divisi ${activeDivisions.join(", ")} pada rentang ${rangeLabelText} di database Supabase.`}
               </p>
               <small>Gunakan form di atas lalu klik "Simpan Presensi ke Supabase".</small>
             </div>
@@ -1347,13 +1994,28 @@ const DEFAULT_AREA_COORDINATES: Record<string, { lat: number; lng: number }> = {
                     ? r.selfiePath
                     : null)
                 : null;
-              const canManage = isCurrentUserRecord(r) || account.level === "admin" || account.level === "master";
+              const canManage = isCurrentUserRecord(r) || isFcOrAdmin;
+              const isPdfAttachment = Boolean(photoUrl && photoUrl.startsWith("data:application/pdf"));
+              const isAdj = isAdjustmentAttendanceRecord(r);
+              const isSuperseded = isSupersededByAdjustment(r, rangeAttendanceList);
 
               return (
-                <article className="mobile-attendance-card" key={r.id || `${r.name}-${r.checkIn}-${idx}`}>
+                <article
+                  className={`mobile-attendance-card ${isSuperseded ? "superseded" : ""}`}
+                  key={r.id || `${r.name}-${r.checkIn}-${idx}`}
+                >
                   <div className="mobile-card-top-row">
                     <div className="mobile-card-user-info">
-                      {photoUrl ? (
+                      {photoUrl && isPdfAttachment ? (
+                        <button
+                          type="button"
+                          className="thumbnail-photo-btn pdf-thumb"
+                          onClick={() => handleOpenPhotoPreview(r)}
+                          title="Lihat lampiran PDF"
+                        >
+                          <FileText size={16} />
+                        </button>
+                      ) : photoUrl ? (
                         <button
                           type="button"
                           className="mobile-avatar-thumbnail-btn"
@@ -1375,15 +2037,21 @@ const DEFAULT_AREA_COORDINATES: Record<string, { lat: number; lng: number }> = {
                       </div>
                     </div>
 
-                    <span className={`status-badge-custom ${r.rawStatus || "great"}`}>
-                      {r.status}
-                    </span>
+                    <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 4 }}>
+                      <span className={`status-badge-custom ${r.rawStatus || "great"}`}>
+                        {r.status}
+                      </span>
+                      {isAdj && <span className="adj-badge-pill active">Adjustment</span>}
+                      {isSuperseded && <span className="adj-badge-pill superseded">Terkoreksi</span>}
+                    </div>
                   </div>
 
                   <div className="mobile-card-details-grid">
                     <div className="mobile-detail-item">
                       <Clock size={12} className="text-muted" />
-                      <span>Jam: <strong>{r.checkIn} WIB</strong></span>
+                      <span>
+                        <strong>{r.workDate || workDate}</strong> • <strong>{r.checkInFull || r.checkIn} WIB</strong>
+                      </span>
                     </div>
                     {r.latitude != null && r.longitude != null && (
                       <a
@@ -1416,22 +2084,13 @@ const DEFAULT_AREA_COORDINATES: Record<string, { lat: number; lng: number }> = {
                       </button>
                     )}
                     {canManage && (
-                      <>
-                        <button
-                          type="button"
-                          className="btn-mobile-card-action edit"
-                          onClick={() => handleQuickEdit(r)}
-                        >
-                          <Edit2 size={13} /> Ubah Catatan
-                        </button>
-                        <button
-                          type="button"
-                          className="btn-mobile-card-action delete"
-                          onClick={() => handleDeleteAttendance(r.id, r.userCode)}
-                        >
-                          <Trash2 size={13} /> Hapus
-                        </button>
-                      </>
+                      <button
+                        type="button"
+                        className="btn-mobile-card-action edit"
+                        onClick={() => handleQuickEdit(r)}
+                      >
+                        <Edit2 size={13} /> Ubah Catatan
+                      </button>
                     )}
                   </div>
                 </article>
@@ -1460,7 +2119,36 @@ const DEFAULT_AREA_COORDINATES: Record<string, { lat: number; lng: number }> = {
             </div>
 
             <div className="selfie-modal-content">
-              {previewModalItem.photoUrl ? (
+              {previewModalItem.photoUrl &&
+              previewModalItem.photoUrl.startsWith("data:application/pdf") ? (
+                <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                  <iframe
+                    title={`Lampiran PDF ${previewModalItem.item.name}`}
+                    src={previewModalItem.photoUrl}
+                    style={{
+                      width: "100%",
+                      height: "52vh",
+                      border: "1px solid #e2e8f0",
+                      borderRadius: 10,
+                      background: "#f8fafc",
+                    }}
+                  />
+                  <div>
+                    <button
+                      type="button"
+                      className="btn-soft-action"
+                      onClick={() =>
+                        downloadDataUrlFile(
+                          previewModalItem.photoUrl!,
+                          `Lampiran_${previewModalItem.item.name.replace(/\s+/g, "_")}_${previewModalItem.item.workDate || todayStr}.pdf`
+                        )
+                      }
+                    >
+                      <Download size={14} /> Unduh File PDF Lampiran
+                    </button>
+                  </div>
+                </div>
+              ) : previewModalItem.photoUrl ? (
                 <div className="modal-photo-wrapper">
                   <img
                     src={previewModalItem.photoUrl}
@@ -1470,7 +2158,7 @@ const DEFAULT_AREA_COORDINATES: Record<string, { lat: number; lng: number }> = {
                   <div className="modal-photo-watermark-overlay">
                     <strong>{previewModalItem.item.name} ({previewModalItem.item.role})</strong>
                     <span>
-                      {previewModalItem.item.workDate || todayStr} • {previewModalItem.item.checkIn} WIB • Status: {previewModalItem.item.status}
+                      {previewModalItem.item.workDate || todayStr} • {previewModalItem.item.checkInFull || previewModalItem.item.checkIn} WIB • Status: {previewModalItem.item.status}
                     </span>
                   </div>
                 </div>

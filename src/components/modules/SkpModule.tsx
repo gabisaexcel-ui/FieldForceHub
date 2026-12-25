@@ -1,8 +1,10 @@
+import { appAlert, appConfirm } from "../AppDialog";
 import {
   Archive,
   Check,
   ChevronRight,
   Download,
+  Edit2,
   Eye,
   FileDown,
   FileSpreadsheet,
@@ -11,6 +13,7 @@ import {
   Search,
   Send,
   Store,
+  Trash2,
   Upload,
   X,
 } from "lucide-react";
@@ -18,6 +21,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { canReviewOperational } from "../../lib/access";
 import { fetchAllAccounts } from "../../lib/authService";
 import {
+  downloadDataUrlFile,
   downloadSkpExcelTemplate,
   downloadSkpPdf,
   downloadSkpZip,
@@ -25,23 +29,27 @@ import {
   exportSkpRekapPdf,
   parseSkpExcelFile,
 } from "../../lib/exportService";
-import { fetchMasterSkus, resolveTsForCity } from "../../lib/masterDataService";
+import { fetchMasterSkus, getAreaOptions, resolveTsForCity } from "../../lib/masterDataService";
 import {
   fileToDataUrl,
   generateMediaKey,
+  getMediaLocally,
   saveMediaLocally,
 } from "../../lib/mediaStorageService";
 import {
   approveAdditionalStore,
   createSkpDocumentsBatch,
+  deleteSkpDocument,
   fetchSkpDocuments,
   reportSkpExecution,
   requestAdditionalStore,
   reviewAndSendToTs,
   signSkpAsTs,
   updateSkpClaim,
+  updateSkpDocument,
   verifySkpExecutionAsFc,
 } from "../../lib/skpService";
+import { SearchableSelect } from "../SearchableSelect";
 import type {
   DemoAccount,
   SkpDocument,
@@ -81,9 +89,11 @@ export function SkpModule({
     new Date(nowDate.getFullYear(), nowDate.getMonth() + 1, 0).getDate()
   ).padStart(2, "0")}`;
 
-  // Create / Upload Excel Modal
+  // Create / Edit / Upload Excel Modal
   const [createModalOpen, setCreateModalOpen] = useState(false);
-  const [createMode, setCreateMode] = useState<"manual" | "excel" | "tambah-toko">("manual");
+  const [createMode, setCreateMode] = useState<"manual" | "excel" | "tambah-toko" | "edit">("manual");
+  const [editingSkpId, setEditingSkpId] = useState<string | null>(null);
+  const [detailProofUrl, setDetailProofUrl] = useState<string | null>(null);
   const [store, setStore] = useState("");
   const [city, setCity] = useState("Surabaya");
   const [programType, setProgramType] = useState<SkpProgramType>("Rafraksi");
@@ -135,6 +145,62 @@ export function SkpModule({
     return () => window.removeEventListener("fieldforce:data-changed", sync);
   }, [loadData]);
 
+  // Deep-link dari klik Notifikasi SKP (langsung buka modal Detail SKP sesuai nomor SKP)
+  useEffect(() => {
+    const tryOpenDoc = (docId?: string | null) => {
+      if (!docId || skpList.length === 0) return;
+      const matched = skpList.find(
+        (d) =>
+          d.skpNumber.toUpperCase() === docId.toUpperCase() ||
+          d.id.toUpperCase() === docId.toUpperCase()
+      );
+      if (matched) {
+        setTab("list");
+        setDetailTarget(matched);
+        try {
+          sessionStorage.removeItem("fieldforce:focus_doc");
+        } catch {
+          // ignore
+        }
+      }
+    };
+
+    try {
+      const raw = sessionStorage.getItem("fieldforce:focus_doc");
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed?.moduleKey === "skp" && parsed?.docId && Date.now() - (parsed.ts || 0) < 15000) {
+          tryOpenDoc(parsed.docId);
+        }
+      }
+    } catch {
+      // ignore
+    }
+
+    const onFocusDoc = (e: Event) => {
+      const detail = (e as CustomEvent<{ moduleKey?: string; docId?: string }>).detail;
+      if (detail?.moduleKey === "skp" && detail?.docId) {
+        tryOpenDoc(detail.docId);
+      }
+    };
+    window.addEventListener("fieldforce:focus-doc", onFocusDoc);
+    return () => window.removeEventListener("fieldforce:focus-doc", onFocusDoc);
+  }, [skpList]);
+
+  // Muat lampiran bukti SKP dari IndexedDB saat modal Detail dibuka
+  useEffect(() => {
+    setDetailProofUrl(null);
+    if (!detailTarget?.signedProofKey) return;
+    const key = detailTarget.signedProofKey;
+    if (key.startsWith("data:") || key.startsWith("http") || key.startsWith("blob:")) {
+      setDetailProofUrl(key);
+      return;
+    }
+    void getMediaLocally(key).then((url) => {
+      if (url) setDetailProofUrl(url);
+    });
+  }, [detailTarget]);
+
   const salesmanOptions = useMemo(() => {
     const list = accounts.filter((m) => m.role === "Salesman");
     return list.length ? list : accounts;
@@ -150,13 +216,47 @@ export function SkpModule({
     );
   }, [masterSkus, skuSearch]);
 
+  const roleScopedSkpList = useMemo(() => {
+    if (isFcOrAdmin || account.role === "KAM") return skpList;
+    const myName = account.name.toLowerCase();
+    const myCode = (account.code || account.username || account.id).toLowerCase();
+    const myArea = (account.area || "").trim().toLowerCase();
+
+    if (account.role === "Salesman") {
+      return skpList.filter((d) => {
+        if (d.status === "Draft FC") return false;
+        return (
+          d.salesman.toLowerCase() === myName ||
+          (d.salesmanCode && d.salesmanCode.toLowerCase() === myCode)
+        );
+      });
+    }
+    if (account.role === "TS") {
+      const totalTsAccounts = accounts.filter((a) => a.role === "TS").length;
+      return skpList.filter((d) => {
+        if (d.status === "Draft FC") return false;
+        if (totalTsAccounts <= 1) return true;
+        return (
+          (d.tsCode && d.tsCode.toLowerCase() === myCode) ||
+          d.ts.toLowerCase().includes(myName)
+        );
+      });
+    }
+    // MD / MDPS: lihat SKP area kotanya
+    return skpList.filter(
+      (d) =>
+        d.status !== "Draft FC" &&
+        (!myArea || (d.city || "").trim().toLowerCase() === myArea)
+    );
+  }, [skpList, isFcOrAdmin, account, accounts]);
+
   const citiesList = useMemo(
-    () => Array.from(new Set(skpList.map((s) => s.city).filter(Boolean))).sort(),
-    [skpList]
+    () => Array.from(new Set(roleScopedSkpList.map((s) => s.city).filter(Boolean))).sort(),
+    [roleScopedSkpList]
   );
 
   const visibleList = useMemo(() => {
-    return skpList.filter((d) => {
+    return roleScopedSkpList.filter((d) => {
       const okCity = cityFilter === "ALL" || d.city === cityFilter;
       const q = search.toLowerCase();
       const okSearch =
@@ -167,7 +267,7 @@ export function SkpModule({
         d.program.toLowerCase().includes(q);
       return okCity && okSearch;
     });
-  }, [skpList, cityFilter, search]);
+  }, [roleScopedSkpList, cityFilter, search]);
 
   const toggleSku = (sku: SkuItem) => {
     setSelectedSkus((prev) => {
@@ -183,13 +283,22 @@ export function SkpModule({
     try {
       const parsed = await parseSkpExcelFile(file);
       if (parsed.length === 0) {
-        alert("File Excel kosong atau kolom 'Nama Toko' tidak ditemukan. Download template dulu untuk format yang benar.");
+        await appAlert({
+          tone: "warning",
+          title: "Format File Excel Tidak Cocok",
+          message:
+            "File Excel kosong atau kolom 'Nama Toko' tidak ditemukan. Download template terlebih dahulu untuk format yang benar.",
+        });
         return;
       }
       setExcelRows(parsed);
       onToast(`${parsed.length} baris toko terbaca dari ${file.name}! Pilih SKU lalu klik Generate.`);
     } catch {
-      alert("Gagal membaca file Excel. Pastikan format .xlsx / .xls / .csv valid.");
+      await appAlert({
+        tone: "error",
+        title: "Gagal Membaca File Excel",
+        message: "Pastikan file yang diupload berformat .xlsx, .xls, atau .csv yang valid.",
+      });
     }
   };
 
@@ -197,7 +306,11 @@ export function SkpModule({
     e.preventDefault();
     if (createMode === "excel") {
       if (!excelRows.length) {
-        alert("Silakan upload file Excel terlebih dahulu!");
+        await appAlert({
+          tone: "warning",
+          title: "File Excel Belum Diupload",
+          message: "Silakan upload file Excel daftar toko terlebih dahulu.",
+        });
         return;
       }
       const next = await createSkpDocumentsBatch(
@@ -209,7 +322,11 @@ export function SkpModule({
       onToast(`${excelRows.length} SKP berhasil digenerate sebagai Draft FC!`);
     } else if (createMode === "tambah-toko") {
       if (!store.trim() || !budgetNumber.trim()) {
-        alert("Nama toko dan nomor budget wajib diisi!");
+        await appAlert({
+          tone: "warning",
+          title: "Data Belum Lengkap",
+          message: "Nama toko dan nomor budget wajib diisi.",
+        });
         return;
       }
       const next = await requestAdditionalStore(account, {
@@ -229,11 +346,47 @@ export function SkpModule({
       });
       setSkpList(next);
       onToast(`Pengajuan toko tambahan "${store}" dikirim ke FC untuk review!`);
-    } else {
+    } else if (createMode === "edit" && editingSkpId) {
       if (!store.trim() || !budgetNumber.trim()) {
-        alert("Nama toko dan nomor budget wajib diisi!");
+        await appAlert({
+          tone: "warning",
+          title: "Data Belum Lengkap",
+          message: "Nama toko dan nomor budget wajib diisi.",
+        });
         return;
       }
+      const matchedSales = salesmanOptions.find((s) => s.name === salesmanName);
+      const next = await updateSkpDocument(
+        editingSkpId,
+        {
+          store,
+          city,
+          programType,
+          program,
+          taNumber,
+          mechanism,
+          periodStart,
+          periodEnd,
+          budgetNumber,
+          budgetAmount,
+          salesman: salesmanName,
+          salesmanCode: matchedSales?.code || matchedSales?.username,
+          selectedSkus,
+        },
+        account
+      );
+      setSkpList(next);
+      onToast("Dokumen SKP berhasil diperbarui!");
+    } else {
+      if (!store.trim() || !budgetNumber.trim()) {
+        await appAlert({
+          tone: "warning",
+          title: "Data Belum Lengkap",
+          message: "Nama toko dan nomor budget wajib diisi.",
+        });
+        return;
+      }
+      const matchedSales = salesmanOptions.find((s) => s.name === salesmanName);
       const next = await createSkpDocumentsBatch(
         [
           {
@@ -248,6 +401,7 @@ export function SkpModule({
             budgetNumber,
             budgetAmount,
             salesman: salesmanName,
+            salesmanCode: matchedSales?.code || matchedSales?.username,
             selectedSkus,
           },
         ],
@@ -259,6 +413,7 @@ export function SkpModule({
     }
 
     setCreateModalOpen(false);
+    setEditingSkpId(null);
     setExcelRows([]);
     setStore("");
     setSelectedSkus([]);
@@ -283,7 +438,11 @@ export function SkpModule({
       proofName: proofFile?.name,
     });
     if (!res.success) {
-      alert(res.error);
+      await appAlert({
+        tone: "error",
+        title: "Gagal Mengirim Laporan SKP",
+        message: res.error || "Terjadi kesalahan saat mengirim laporan pelaksanaan program.",
+      });
       return;
     }
     if (res.list) setSkpList(res.list);
@@ -307,13 +466,46 @@ export function SkpModule({
   };
 
   const openCreateModal = (mode: "manual" | "excel" | "tambah-toko") => {
+    setEditingSkpId(null);
     setCreateMode(mode);
     setCreateModalOpen(true);
   };
 
+  const openEditSkpModal = (doc: SkpDocument) => {
+    setEditingSkpId(doc.id);
+    setCreateMode("edit");
+    setStore(doc.store);
+    setCity(doc.city);
+    setProgramType(doc.programType);
+    setProgram(doc.program);
+    setTaNumber(doc.taNumber || "");
+    setMechanism(doc.mechanism || "");
+    setPeriodStart(doc.periodStart);
+    setPeriodEnd(doc.periodEnd);
+    setBudgetNumber(doc.budgetNumber);
+    setBudgetAmount(doc.budgetAmount);
+    setSalesmanName(doc.salesman);
+    setSelectedSkus(doc.selectedSkus || []);
+    setCreateModalOpen(true);
+  };
+
+  const handleDeleteSkp = async (doc: SkpDocument) => {
+    const ok = await appConfirm({
+      tone: "danger",
+      title: `Hapus SKP ${doc.skpNumber}?`,
+      message: `Yakin ingin menghapus permanen dokumen SKP toko "${doc.store}" (${doc.city})?`,
+      confirmLabel: "Ya, Hapus SKP",
+    });
+    if (!ok) return;
+    const next = await deleteSkpDocument(doc.id, account);
+    setSkpList(next);
+    if (detailTarget?.id === doc.id) setDetailTarget(null);
+    onToast(`SKP ${doc.skpNumber} berhasil dihapus.`);
+  };
+
   const additionalRequests = useMemo(
-    () => skpList.filter((s) => s.isAdditionalStore || s.status === "Pengajuan Toko Baru"),
-    [skpList]
+    () => roleScopedSkpList.filter((s) => s.isAdditionalStore || s.status === "Pengajuan Toko Baru"),
+    [roleScopedSkpList]
   );
 
   const rekapStats = useMemo(() => {
@@ -433,18 +625,19 @@ export function SkpModule({
               onChange={(e) => setSearch(e.target.value)}
             />
           </div>
-          <select
-            className="select-pill-compact"
-            value={cityFilter}
-            onChange={(e) => setCityFilter(e.target.value)}
-          >
-            <option value="ALL">Semua Kota</option>
-            {citiesList.map((c) => (
-              <option key={c} value={c}>
-                {c}
-              </option>
-            ))}
-          </select>
+          <div style={{ minWidth: 165 }}>
+            <SearchableSelect
+              compact
+              clearable
+              value={cityFilter}
+              onChange={setCityFilter}
+              placeholder="Cari kota..."
+              options={[
+                { value: "ALL", label: "Semua Kota" },
+                ...citiesList.map((c) => ({ value: c, label: c })),
+              ]}
+            />
+          </div>
         </div>
       </div>
 
@@ -503,7 +696,7 @@ export function SkpModule({
                     <td>
                       <StatusBadge status={item.status} />
                       {item.notRunningReason && (
-                        <div className="muted-text" style={{ fontSize: 11, maxWidth: 160 }}>
+                        <div className="muted-text cell-text-wrap" style={{ fontSize: 11, maxWidth: 180, marginTop: 3 }}>
                           Alasan: {item.notRunningReason}
                         </div>
                       )}
@@ -605,6 +798,27 @@ export function SkpModule({
                             Update Klaim
                           </button>
                         )}
+
+                        {isFcOrAdmin && (
+                          <>
+                            <button
+                              type="button"
+                              className="btn-table-action outline"
+                              onClick={() => openEditSkpModal(item)}
+                              title={`Edit SKP ${item.skpNumber}`}
+                            >
+                              <Edit2 size={12} /> Edit
+                            </button>
+                            <button
+                              type="button"
+                              className="btn-table-action danger"
+                              onClick={() => void handleDeleteSkp(item)}
+                              title={`Hapus SKP ${item.skpNumber}`}
+                            >
+                              <Trash2 size={12} /> Hapus
+                            </button>
+                          </>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -655,7 +869,7 @@ export function SkpModule({
                 <button
                   className="btn-soft-action"
                   onClick={() => {
-                    exportSkpRekapPdf(visibleList);
+                    exportSkpRekapPdf(visibleList, cityFilter);
                     onToast("Rekap Program SKP PDF berhasil didownload!");
                   }}
                 >
@@ -796,6 +1010,8 @@ export function SkpModule({
                   ? "Generate SKP Otomatis dari Excel"
                   : createMode === "tambah-toko"
                   ? "Ajukan Tambahan Toko Program SKP"
+                  : createMode === "edit"
+                  ? "Edit Dokumen SKP"
                   : "Buat SKP Baru (Pilih Master SKU)"}
               </h3>
               <button className="close-btn" onClick={() => setCreateModalOpen(false)}>
@@ -834,12 +1050,12 @@ export function SkpModule({
                       />
                     </div>
                     <div className="input-group">
-                      <label>Kota (Mapping TS Otomatis):</label>
-                      <input
+                      <label>Kota / Area (Mapping TS Otomatis):</label>
+                      <SearchableSelect
                         value={city}
-                        onChange={(e) => setCity(e.target.value)}
-                        placeholder="Surabaya, Malang, Denpasar..."
-                        required
+                        onChange={setCity}
+                        placeholder="Cari kota / area..."
+                        options={getAreaOptions([city]).map((a) => ({ value: a, label: a }))}
                       />
                       <small className="text-blue">Auto TS: {resolvedTs.tsName}</small>
                     </div>
@@ -848,15 +1064,17 @@ export function SkpModule({
                   <div className="input-row-dual">
                     <div className="input-group">
                       <label>Jenis Program SKP:</label>
-                      <select
+                      <SearchableSelect
                         value={programType}
-                        onChange={(e) => setProgramType(e.target.value as SkpProgramType)}
-                      >
-                        <option value="Rafraksi">Rafraksi (raf-MM-YYYY-EJBN-xxx)</option>
-                        <option value="Promo Fund">Promo Fund (prm-...)</option>
-                        <option value="Visibility">Visibility (vis-...)</option>
-                        <option value="Rebate">Rebate (reb-...)</option>
-                      </select>
+                        onChange={(v) => setProgramType(v as SkpProgramType)}
+                        placeholder="Cari jenis program SKP..."
+                        options={[
+                          { value: "Rafraksi", label: "Rafraksi (raf-MM-YYYY-EJBN-xxx)" },
+                          { value: "Promo Fund", label: "Promo Fund (prm-...)" },
+                          { value: "Visibility", label: "Visibility (vis-...)" },
+                          { value: "Rebate", label: "Rebate (reb-...)" },
+                        ]}
+                      />
                     </div>
                     <div className="input-group">
                       <label>Judul Promo / Program:</label>
@@ -882,16 +1100,17 @@ export function SkpModule({
                       {createMode === "tambah-toko" ? (
                         <input value={account.name} readOnly className="readonly-input" />
                       ) : (
-                        <select
+                        <SearchableSelect
                           value={salesmanName}
-                          onChange={(e) => setSalesmanName(e.target.value)}
-                        >
-                          {salesmanOptions.map((s) => (
-                            <option key={s.code || s.username || s.id} value={s.name}>
-                              {s.name} ({s.area})
-                            </option>
-                          ))}
-                        </select>
+                          onChange={setSalesmanName}
+                          placeholder="Cari nama salesman..."
+                          options={salesmanOptions.map((s) => ({
+                            value: s.name,
+                            label: s.name,
+                            sublabel: s.area,
+                            badge: s.role,
+                          }))}
+                        />
                       )}
                     </div>
                   </div>
@@ -986,7 +1205,11 @@ export function SkpModule({
                   Batal
                 </button>
                 <button type="submit" className="btn-primary-action">
-                  {createMode === "tambah-toko" ? "Ajukan ke FC" : "Generate SKP"}
+                  {createMode === "tambah-toko"
+                    ? "Ajukan ke FC"
+                    : createMode === "edit"
+                    ? "Simpan Perubahan SKP"
+                    : "Generate SKP"}
                 </button>
               </div>
             </form>
@@ -1033,6 +1256,68 @@ export function SkpModule({
                 )}
               </ul>
             </div>
+            {detailTarget.notRunningReason && (
+              <div
+                style={{
+                  marginTop: 10,
+                  padding: "8px 12px",
+                  borderRadius: 10,
+                  background: "#fef2f2",
+                  border: "1px solid #fecaca",
+                  fontSize: 12.5,
+                  color: "#991b1b",
+                }}
+              >
+                <strong>Alasan Tidak Jalan:</strong> {detailTarget.notRunningReason}
+              </div>
+            )}
+            {detailTarget.signedProofKey && (
+              <div
+                style={{
+                  marginTop: 10,
+                  padding: "10px 12px",
+                  borderRadius: 10,
+                  background: "#eff6ff",
+                  border: "1px solid #bfdbfe",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 8,
+                }}
+              >
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                  <strong style={{ fontSize: 12.5, color: "#1e40af" }}>
+                    Lampiran Bukti SKP dari Salesman: {detailTarget.signedProofName || "Bukti SKP"}
+                  </strong>
+                  {detailProofUrl && (
+                    <button
+                      type="button"
+                      className="btn-table-action outline"
+                      onClick={() =>
+                        downloadDataUrlFile(
+                          detailProofUrl,
+                          detailTarget.signedProofName || `${detailTarget.skpNumber}_Bukti.pdf`
+                        )
+                      }
+                    >
+                      <Download size={12} /> Unduh Bukti
+                    </button>
+                  )}
+                </div>
+                {detailProofUrl && detailProofUrl.startsWith("data:image/") && (
+                  <img
+                    src={detailProofUrl}
+                    alt="Bukti SKP"
+                    style={{
+                      width: "100%",
+                      maxHeight: 220,
+                      objectFit: "contain",
+                      borderRadius: 8,
+                      background: "#ffffff",
+                    }}
+                  />
+                )}
+              </div>
+            )}
             <div className="modal-foot">
               <button className="btn-secondary" onClick={() => setDetailTarget(null)}>
                 Tutup
@@ -1156,13 +1441,15 @@ export function SkpModule({
             <form onSubmit={handleSubmitClaim}>
               <div className="input-group">
                 <label>Status Klaim:</label>
-                <select
+                <SearchableSelect
                   value={claimStatus}
-                  onChange={(e) => setClaimStatus(e.target.value as "Sudah" | "Belum")}
-                >
-                  <option value="Sudah">Sudah Klaim</option>
-                  <option value="Belum">Belum Klaim</option>
-                </select>
+                  onChange={(v) => setClaimStatus(v as "Sudah" | "Belum")}
+                  placeholder="Cari status klaim..."
+                  options={[
+                    { value: "Sudah", label: "Sudah Klaim" },
+                    { value: "Belum", label: "Belum Klaim" },
+                  ]}
+                />
               </div>
               <div className="input-group">
                 <label>Nominal Klaim (Opsional - boleh kosong):</label>

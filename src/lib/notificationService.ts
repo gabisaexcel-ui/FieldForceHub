@@ -58,27 +58,114 @@ export function pushNotification(params: {
   }
 }
 
+function matchesAccount(n: AppNotification, account: DemoAccount): boolean {
+  if (account.level === "master") return true;
+  const candidateCodes = [account.code, account.username, account.id]
+    .filter(Boolean)
+    .map((c) => String(c).trim().toLowerCase());
+
+  if (n.targetUserCode) {
+    return candidateCodes.includes(n.targetUserCode.trim().toLowerCase());
+  }
+  if (n.targetRole === "ALL") return true;
+  if (n.targetRole && n.targetRole === account.role) return true;
+  return false;
+}
+
 export function getNotificationsForAccount(account: DemoAccount): AppNotification[] {
   const all = readLocalNotifications();
-  if (account.level === "master") return all;
-  const userCode = (account.code || account.username || account.id).toLowerCase();
-  return all.filter((n) => {
-    if (n.targetUserCode && n.targetUserCode.toLowerCase() === userCode) return true;
-    if (n.targetRole === "ALL") return true;
-    if (n.targetRole && n.targetRole === account.role) return true;
-    return false;
-  });
+  return all.filter((n) => matchesAccount(n, account));
 }
+
+export async function fetchNotificationsForAccount(
+  account: DemoAccount
+): Promise<AppNotification[]> {
+  if (isSupabaseConfigured && supabase) {
+    try {
+      const { data, error } = await supabase
+        .from("app_notifications")
+        .select("*")
+        .order("created_at", { ascending: false })
+        .limit(80);
+
+      if (!error && data) {
+        const mapped: AppNotification[] = data.map((row: any) => ({
+          id: String(row.id),
+          targetRole: (row.target_role || "ALL") as OperationalRole | "ALL",
+          targetUserCode: row.target_user_code || undefined,
+          title: row.title || "Notifikasi",
+          body: row.body || "",
+          moduleKey: (row.module_key || "dashboard") as ModuleKey,
+          isRead: Boolean(row.is_read),
+          createdAt: row.created_at || new Date().toISOString(),
+        }));
+
+        // Simpan ke local cache tanpa memicu loop event
+        try {
+          localStorage.setItem(NOTIF_STORAGE_KEY, JSON.stringify(mapped.slice(0, 120)));
+        } catch {
+          // ignore
+        }
+        return mapped.filter((n) => matchesAccount(n, account));
+      }
+    } catch {
+      // fallback to local
+    }
+  }
+  return getNotificationsForAccount(account);
+}
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function markNotificationRead(id: string) {
   const all = readLocalNotifications();
   saveLocalNotifications(all.map((n) => (n.id === id ? { ...n, isRead: true } : n)));
+
+  if (isSupabaseConfigured && supabase && UUID_REGEX.test(id)) {
+    void supabase
+      .from("app_notifications")
+      .update({ is_read: true })
+      .eq("id", id)
+      .then(() => undefined, () => undefined);
+  }
 }
 
 export function markAllNotificationsRead(account: DemoAccount) {
-  const visibleIds = new Set(getNotificationsForAccount(account).map((n) => n.id));
+  const visible = getNotificationsForAccount(account);
+  const visibleIds = new Set(visible.map((n) => n.id));
   const all = readLocalNotifications();
   saveLocalNotifications(all.map((n) => (visibleIds.has(n.id) ? { ...n, isRead: true } : n)));
+
+  if (isSupabaseConfigured && supabase) {
+    const unreadUuids = visible
+      .filter((n) => !n.isRead && UUID_REGEX.test(n.id))
+      .map((n) => n.id);
+    if (unreadUuids.length > 0) {
+      void supabase
+        .from("app_notifications")
+        .update({ is_read: true })
+        .in("id", unreadUuids)
+        .then(() => undefined, () => undefined);
+    }
+  }
+}
+
+export function subscribeNotificationsRealtime(onChange: () => void): () => void {
+  if (!isSupabaseConfigured || !supabase) return () => {};
+  const channel = supabase
+    .channel(`app_notifications_live_${Date.now()}`)
+    .on(
+      "postgres_changes",
+      { event: "*", schema: "public", table: "app_notifications" },
+      () => {
+        onChange();
+      }
+    )
+    .subscribe();
+
+  return () => {
+    void supabase?.removeChannel(channel);
+  };
 }
 
 export function logAudit(params: {

@@ -83,16 +83,19 @@ export interface LeaveRequest {
   endDate?: string;
   swapOriginalDate?: string;
   swapTargetDate?: string;
+  adjustmentTime?: string;
   days: number;
   reason: string;
   status: RequestStatus;
   updatedAt: string;
   evidenceUrl?: string;
   evidenceKey?: string;
+  evidenceDataUrl?: string;
   fcSignature?: string;
   hoSignatureUploaded?: boolean;
   hoSignedFileKey?: string;
   hoSignedFileName?: string;
+  hoSignedFileDataUrl?: string;
   rejectionReason?: string;
   balanceDeducted?: boolean;
 }
@@ -250,6 +253,34 @@ export interface HolidayItem {
   name: string;
   scope: "Nasional" | "Area";
   areaCode?: string;
+}
+
+export type WeeklyOffDivision = "FC" | "MD" | "MDPS" | "Salesman";
+
+/**
+ * Jadwal hari libur mingguan (OFF) per bulan (YYYY-MM) per masing-masing orang.
+ * offDatesByUser: key = userCode/username lowercase -> daftar nomor tanggal libur (1..31).
+ */
+export interface WeeklyOffSchedule {
+  yearMonth: string; // e.g. "2026-12"
+  offDatesByUser: Record<string, number[]>;
+  /** Opsional fallback lama per divisi (0=Min..6=Sab) */
+  daysByDivision?: Record<WeeklyOffDivision, number[]>;
+  updatedBy?: string;
+  updatedAt?: string;
+}
+
+/**
+ * Aturan carry-over & kuota cuti tahunan per tahun (diatur oleh Administrator).
+ */
+export interface CarryOverPolicy {
+  year: number;
+  annualQuota: number;        // default 12 hari/tahun
+  maxCarryOverDays: number;   // default 2 hari sisa tahun lalu
+  validUntilMonth: number;    // 0 = nonaktif, 1..12 = berlaku s/d akhir bulan tsb (default 3 = Maret)
+  maxDaysPerMonth: number;    // default 2 hari/bulan
+  updatedBy?: string;
+  updatedAt?: string;
 }
 
 export interface CityTsMapping {
