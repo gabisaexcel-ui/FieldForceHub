@@ -9,7 +9,6 @@ const userModules: Record<OperationalRole, ModuleKey[]> = {
     "leave",
     "skp",
     "programs",
-    "sellout",
     "expenses",
     "violations",
     "reports",
@@ -17,9 +16,9 @@ const userModules: Record<OperationalRole, ModuleKey[]> = {
   ],
   MD: ["dashboard", "attendance", "leave", "programs", "expenses", "violations", "reports"],
   MDPS: ["dashboard", "attendance", "leave", "programs", "expenses", "violations", "reports"],
-  Salesman: ["dashboard", "attendance", "leave", "skp", "programs", "sellout", "expenses", "violations", "reports"],
+  Salesman: ["dashboard", "attendance", "leave", "skp", "programs", "expenses", "violations", "reports"],
   TS: ["dashboard", "skp", "programs", "reports"],
-  KAM: ["dashboard", "skp", "programs", "sellout", "expenses", "reports"],
+  KAM: ["dashboard", "skp", "programs", "expenses", "reports"],
 };
 
 // Modul khusus Administrator (full kendali akun, master data, & settings)
@@ -38,7 +37,6 @@ export function visibleModules(account: DemoAccount): ModuleKey[] {
       "leave",
       "skp",
       "programs",
-      "sellout",
       "expenses",
       "violations",
       "reports",

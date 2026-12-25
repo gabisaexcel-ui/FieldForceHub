@@ -24,7 +24,6 @@ const validModules: ModuleKey[] = [
   "leave",
   "skp",
   "programs",
-  "sellout",
   "expenses",
   "violations",
   "reports",

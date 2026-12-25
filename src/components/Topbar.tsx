@@ -68,7 +68,6 @@ const MODULE_LABELS: Record<ModuleKey, string> = {
   leave: "Cuti & Izin",
   skp: "SKP Otomatis",
   programs: "Program Tracker",
-  sellout: "Data Sell Out",
   expenses: "Report Expenses",
   violations: "Pelanggaran",
   reports: "Reports & Rekap",

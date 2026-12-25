@@ -175,7 +175,7 @@ export function SettingsModule({
       message:
         "Seluruh data operasional di Supabase & browser akan dikosongkan agar sistem bisa dicoba dari awal.",
       details: [
-        "Data yang dihapus: Absensi, Cuti/Izin, SKP, Program Tracker, Sell Out, Expenses, Pelanggaran, Holiday, Notifikasi, & Audit Log.",
+        "Data yang dihapus: Absensi, Cuti/Izin, SKP, Program Tracker, Expenses, Pelanggaran, Holiday, Notifikasi, & Audit Log.",
         "Akun login (profiles), Master SKU, dan Pengaturan Carry-Over tetap aman.",
       ],
       confirmLabel: "Ya, Hapus Semua",

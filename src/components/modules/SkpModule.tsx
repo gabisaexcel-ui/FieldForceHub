@@ -1,20 +1,34 @@
-import { appAlert, appConfirm } from "../AppDialog";
+import { appAlert, appConfirm, appPrompt } from "../AppDialog";
 import {
+  AlertTriangle,
   Archive,
+  Banknote,
+  Calendar,
   Check,
-  ChevronRight,
+  Clock,
   Download,
   Edit2,
+  ExternalLink,
   Eye,
   FileDown,
   FileSpreadsheet,
+  FileText,
+  History,
+  Lock,
+  MapPin,
+  Package,
+  Paperclip,
   PenTool,
   Plus,
+  RotateCcw,
   Search,
   Send,
   Store,
+  Tag,
   Trash2,
   Upload,
+  User,
+  UserCheck,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -29,7 +43,12 @@ import {
   exportSkpRekapPdf,
   parseSkpExcelFile,
 } from "../../lib/exportService";
-import { fetchMasterSkus, getAreaOptions, resolveTsForCity } from "../../lib/masterDataService";
+import {
+  fetchMasterSkus,
+  getAreaOptions,
+  resolveTsForCity,
+  saveMasterSku,
+} from "../../lib/masterDataService";
 import {
   fileToDataUrl,
   generateMediaKey,
@@ -41,8 +60,10 @@ import {
   createSkpDocumentsBatch,
   deleteSkpDocument,
   fetchSkpDocuments,
+  getSkpPeriodLifecycle,
   reportSkpExecution,
   requestAdditionalStore,
+  requestSkpRevisionFromTs,
   reviewAndSendToTs,
   signSkpAsTs,
   updateSkpClaim,
@@ -50,10 +71,12 @@ import {
   verifySkpExecutionAsFc,
 } from "../../lib/skpService";
 import { SearchableSelect } from "../SearchableSelect";
+import { TablePagination } from "../TablePagination";
 import type {
   DemoAccount,
   SkpDocument,
   SkpProgramType,
+  SkpProofFile,
   SkpSelectedSku,
   SkuItem,
 } from "../../types";
@@ -64,6 +87,163 @@ const currency = new Intl.NumberFormat("id-ID", {
   currency: "IDR",
   maximumFractionDigits: 0,
 });
+
+const MONTH_SHORT_ID = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "Mei",
+  "Jun",
+  "Jul",
+  "Agu",
+  "Sep",
+  "Okt",
+  "Nov",
+  "Des",
+];
+
+function formatIndoDate(iso?: string): string {
+  if (!iso) return "-";
+  const match = iso.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!match) return iso;
+  const [, y, m, d] = match;
+  const mIdx = Math.max(0, Math.min(11, Number(m) - 1));
+  return `${d} ${MONTH_SHORT_ID[mIdx]} ${y}`;
+}
+
+function calcPeriodDays(startIso?: string, endIso?: string): number {
+  if (!startIso || !endIso) return 0;
+  const s = new Date(`${startIso.slice(0, 10)}T00:00:00`);
+  const e = new Date(`${endIso.slice(0, 10)}T00:00:00`);
+  if (Number.isNaN(s.getTime()) || Number.isNaN(e.getTime()) || e < s) return 0;
+  return Math.floor((e.getTime() - s.getTime()) / 86400000) + 1;
+}
+
+function formatIndoDateTime(iso?: string): string {
+  if (!iso) return "-";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const day = String(d.getDate()).padStart(2, "0");
+  const mon = MONTH_SHORT_ID[d.getMonth()];
+  const year = d.getFullYear();
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  return `${day} ${mon} ${year}, ${hh}:${mm} WIB`;
+}
+
+function dataUrlToBlobUrl(dataUrl: string): string | null {
+  try {
+    if (!dataUrl.startsWith("data:")) return dataUrl;
+    const [header, base64] = dataUrl.split(",");
+    if (!base64) return null;
+    const mimeMatch = header.match(/data:([^;]+);/i);
+    const mime = mimeMatch ? mimeMatch[1] : "application/octet-stream";
+    const binary = atob(base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    const blob = new Blob([bytes], { type: mime });
+    return URL.createObjectURL(blob);
+  } catch {
+    return null;
+  }
+}
+
+const EXCEL_SKP_SAMPLE_ROWS = [
+  {
+    store: "Apotek Sumber Waras",
+    city: "Surabaya",
+    programType: "Rafraksi",
+    promo: "Rafraksi Sell Out 5%",
+    taNumber: "TA-2026-SBY-09",
+    mechanism: "Potongan faktur 5% min. 10 karton",
+    periodStart: "2026-10-01",
+    periodEnd: "2026-10-31",
+    budgetNumber: "BG-2026-SBY-099",
+    budgetAmount: "10000000",
+    salesman: "Mochamad Hanif Aziz",
+  },
+  {
+    store: "Apotek Bintang Bali",
+    city: "Denpasar",
+    programType: "Visibility",
+    promo: "Visibility Gondola Sensodyne",
+    taNumber: "TA-2026-DPS-12",
+    mechanism: "Sewa rak display depan kasir",
+    periodStart: "2026-10-01",
+    periodEnd: "2026-10-31",
+    budgetNumber: "BG-2026-DPS-045",
+    budgetAmount: "7500000",
+    salesman: "Ni Made Apri Anggreni",
+  },
+];
+
+function getDocProofFiles(doc?: SkpDocument | null): SkpProofFile[] {
+  if (!doc) return [];
+  if (doc.signedProofFiles && doc.signedProofFiles.length > 0) {
+    return doc.signedProofFiles;
+  }
+  if (doc.signedProofDataUrl || doc.signedProofKey) {
+    const key = doc.signedProofKey || doc.signedProofDataUrl || "";
+    const isDirect =
+      key.startsWith("data:") || key.startsWith("http://") || key.startsWith("https://");
+    return [
+      {
+        id: "proof-single-0",
+        key,
+        name:
+          doc.signedProofName ||
+          (key.startsWith("data:application/pdf") ? "Bukti_SKP.pdf" : "Bukti_SKP.jpg"),
+        dataUrl: doc.signedProofDataUrl || (isDirect ? key : undefined),
+      },
+    ];
+  }
+  return [];
+}
+
+function getBeforeProofFiles(doc?: SkpDocument | null): SkpProofFile[] {
+  if (!doc) return [];
+  const pool = new Map<string, SkpProofFile>();
+  (doc.archivedProofFiles || []).forEach((f) => {
+    if (f?.key) pool.set(f.key, f);
+    if (f?.id) pool.set(f.id, f);
+  });
+  getDocProofFiles(doc).forEach((f) => {
+    if (f?.key && !pool.has(f.key)) pool.set(f.key, f);
+    if (f?.id && !pool.has(f.id)) pool.set(f.id, f);
+  });
+
+  const latestSalesmanResubmit = [...(doc.revisionHistory || [])]
+    .reverse()
+    .find((r) => r.stage === "SALESMAN_RESUBMIT" && r.beforeFiles && r.beforeFiles.length > 0);
+
+  if (latestSalesmanResubmit?.beforeFiles?.length) {
+    return latestSalesmanResubmit.beforeFiles.map((ref) => {
+      const found = pool.get(ref.key) || pool.get(ref.id);
+      return found || { id: ref.id, key: ref.key, name: ref.name };
+    });
+  }
+
+  const currentKeys = new Set(getDocProofFiles(doc).map((f) => f.key));
+  return (doc.archivedProofFiles || []).filter((f) => !currentKeys.has(f.key));
+}
+
+function getProgramTypeTone(type: SkpProgramType): { bg: string; color: string; border: string } {
+  switch (type) {
+    case "Rafraksi":
+      return { bg: "#eff6ff", color: "#1d4ed8", border: "#bfdbfe" };
+    case "Promo Fund":
+      return { bg: "#ecfdf5", color: "#047857", border: "#a7f3d0" };
+    case "Visibility":
+      return { bg: "#f5f3ff", color: "#6d28d9", border: "#ddd6fe" };
+    case "Rebate":
+      return { bg: "#fff7ed", color: "#c2410c", border: "#fed7aa" };
+    default:
+      return { bg: "#f1f5f9", color: "#334155", border: "#cbd5e1" };
+  }
+}
 
 export function SkpModule({
   account,
@@ -82,6 +262,18 @@ export function SkpModule({
   const [accounts, setAccounts] = useState<DemoAccount[]>([]);
   const [search, setSearch] = useState("");
   const [cityFilter, setCityFilter] = useState("ALL");
+  const [picFilter, setPicFilter] = useState("ALL");
+  const [listStatusFilter, setListStatusFilter] = useState("ALL");
+  const [rekapStatusFilter, setRekapStatusFilter] = useState("ALL");
+  const [addStatusFilter, setAddStatusFilter] = useState("ALL");
+
+  // Pagination state per tabel (default 10 baris, bisa 10/20/30/40/50)
+  const [listPage, setListPage] = useState(1);
+  const [listPageSize, setListPageSize] = useState(10);
+  const [rekapPage, setRekapPage] = useState(1);
+  const [rekapPageSize, setRekapPageSize] = useState(10);
+  const [addPage, setAddPage] = useState(1);
+  const [addPageSize, setAddPageSize] = useState(10);
 
   const nowDate = new Date();
   const monthStartIso = `${nowDate.getFullYear()}-${String(nowDate.getMonth() + 1).padStart(2, "0")}-01`;
@@ -93,7 +285,6 @@ export function SkpModule({
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [createMode, setCreateMode] = useState<"manual" | "excel" | "tambah-toko" | "edit">("manual");
   const [editingSkpId, setEditingSkpId] = useState<string | null>(null);
-  const [detailProofUrl, setDetailProofUrl] = useState<string | null>(null);
   const [store, setStore] = useState("");
   const [city, setCity] = useState("Surabaya");
   const [programType, setProgramType] = useState<SkpProgramType>("Rafraksi");
@@ -102,6 +293,8 @@ export function SkpModule({
   const [mechanism, setMechanism] = useState("");
   const [periodStart, setPeriodStart] = useState(monthStartIso);
   const [periodEnd, setPeriodEnd] = useState(monthEndIso);
+  const [claimDeadlineMode, setClaimDeadlineMode] = useState<"limited" | "unlimited">("limited");
+  const [claimDeadlineDays, setClaimDeadlineDays] = useState<number>(30);
   const [budgetNumber, setBudgetNumber] = useState("BG-2026-SBY-001");
   const [budgetAmount, setBudgetAmount] = useState(10000000);
   const [salesmanName, setSalesmanName] = useState("Mochamad Hanif Aziz");
@@ -109,16 +302,44 @@ export function SkpModule({
   const [selectedSkus, setSelectedSkus] = useState<SkpSelectedSku[]>([]);
   const [excelRows, setExcelRows] = useState<any[]>([]);
 
+  // Quick Add SKU Modal (tanpa menutup modal Buat / Edit SKP)
+  const [quickSkuModalOpen, setQuickSkuModalOpen] = useState(false);
+  const [newSkuName, setNewSkuName] = useState("");
+  const [newSkuBarcode, setNewSkuBarcode] = useState("");
+  const [newSkuBrand, setNewSkuBrand] = useState("");
+  const [autoSelectNewSku, setAutoSelectNewSku] = useState(true);
+  const [savingQuickSku, setSavingQuickSku] = useState(false);
+
   // Action Modals
   const [detailTarget, setDetailTarget] = useState<SkpDocument | null>(null);
+  const [detailProofItems, setDetailProofItems] = useState<
+    Array<{ file: SkpProofFile; resolvedUrl: string | null; blobUrl: string | null }>
+  >([]);
+  const [detailBeforeProofItems, setDetailBeforeProofItems] = useState<
+    Array<{ file: SkpProofFile; resolvedUrl: string | null; blobUrl: string | null }>
+  >([]);
+  const [detailProofViewMode, setDetailProofViewMode] = useState<"after" | "before" | "compare">("after");
+  const [activeDetailProofIdx, setActiveDetailProofIdx] = useState(0);
+  const [activeBeforeProofIdx, setActiveBeforeProofIdx] = useState(0);
+  const [detailProofLoading, setDetailProofLoading] = useState(false);
   const [tsSignTarget, setTsSignTarget] = useState<SkpDocument | null>(null);
   const [tsSignatureText, setTsSignatureText] = useState(`TTD_${account.name}`);
+  const [revisionModalTarget, setRevisionModalTarget] = useState<{
+    doc: SkpDocument;
+    direction: "ts_to_fc" | "fc_to_salesman";
+  } | null>(null);
+  const [revisionNoteInput, setRevisionNoteInput] = useState("");
+  const [submittingRevision, setSubmittingRevision] = useState(false);
   const [reportTarget, setReportTarget] = useState<{
     doc: SkpDocument;
     mode: "running" | "not_running";
   } | null>(null);
   const [notRunningReason, setNotRunningReason] = useState("");
-  const [proofFile, setProofFile] = useState<{ key: string; name: string } | null>(null);
+  const [revisionResponseInput, setRevisionResponseInput] = useState("");
+  const [reportProofFiles, setReportProofFiles] = useState<
+    Array<SkpProofFile & { isExisting?: boolean }>
+  >([]);
+  const [submittingReport, setSubmittingReport] = useState(false);
   const [claimTarget, setClaimTarget] = useState<SkpDocument | null>(null);
   const [claimStatus, setClaimStatus] = useState<"Sudah" | "Belum">("Sudah");
   const [claimAmount, setClaimAmount] = useState<string>("");
@@ -132,9 +353,15 @@ export function SkpModule({
     setSkpList(docs);
     setMasterSkus(skus);
     setAccounts(accs);
-    const firstSales = accs.find((a) => a.role === "Salesman" && a.level === "user") || accs.find((a) => a.role === "Salesman");
+    const firstSales =
+      accs.find((a) => a.role === "Salesman" && a.level === "user") ||
+      accs.find((a) => a.role === "Salesman");
     if (firstSales) {
-      setSalesmanName((prev) => prev || firstSales.name);
+      setSalesmanName((prev) =>
+        accs.some((a) => a.role === "Salesman" && a.name === prev)
+          ? prev
+          : firstSales.name
+      );
     }
   }, []);
 
@@ -187,19 +414,79 @@ export function SkpModule({
     return () => window.removeEventListener("fieldforce:focus-doc", onFocusDoc);
   }, [skpList]);
 
-  // Muat lampiran bukti SKP dari IndexedDB saat modal Detail dibuka
+  // Muat seluruh lampiran bukti SKP (Sesudah & Sebelum Revisi) saat modal Detail dibuka
   useEffect(() => {
-    setDetailProofUrl(null);
-    if (!detailTarget?.signedProofKey) return;
-    const key = detailTarget.signedProofKey;
-    if (key.startsWith("data:") || key.startsWith("http") || key.startsWith("blob:")) {
-      setDetailProofUrl(key);
+    let active = true;
+    const createdBlobUrls: string[] = [];
+    setDetailProofItems([]);
+    setDetailBeforeProofItems([]);
+    setActiveDetailProofIdx(0);
+    setActiveBeforeProofIdx(0);
+    setDetailProofViewMode("after");
+
+    const currentFiles = getDocProofFiles(detailTarget);
+    const beforeFiles = getBeforeProofFiles(detailTarget);
+    if (!detailTarget || (currentFiles.length === 0 && beforeFiles.length === 0)) {
+      setDetailProofLoading(false);
       return;
     }
-    void getMediaLocally(key).then((url) => {
-      if (url) setDetailProofUrl(url);
-    });
+
+    const resolveList = async (list: SkpProofFile[]) =>
+      Promise.all(
+        list.map(async (f) => {
+          const direct = f.dataUrl || f.key;
+          let resolved: string | null = null;
+          if (
+            direct &&
+            (direct.startsWith("data:") ||
+              direct.startsWith("http://") ||
+              direct.startsWith("https://") ||
+              direct.startsWith("blob:"))
+          ) {
+            resolved = direct;
+          } else if (direct) {
+            resolved = await getMediaLocally(direct);
+          }
+
+          let blobUrl: string | null = null;
+          if (resolved) {
+            if (resolved.startsWith("data:")) {
+              blobUrl = dataUrlToBlobUrl(resolved);
+              if (blobUrl && blobUrl.startsWith("blob:")) {
+                createdBlobUrls.push(blobUrl);
+              }
+            } else {
+              blobUrl = resolved;
+            }
+          }
+          return { file: f, resolvedUrl: resolved, blobUrl };
+        })
+      );
+
+    setDetailProofLoading(true);
+    void Promise.all([resolveList(currentFiles), resolveList(beforeFiles)]).then(
+      ([resolvedCurrent, resolvedBefore]) => {
+        if (!active) return;
+        setDetailProofItems(resolvedCurrent);
+        setDetailBeforeProofItems(resolvedBefore);
+        setDetailProofLoading(false);
+      }
+    );
+
+    return () => {
+      active = false;
+      createdBlobUrls.forEach((u) => URL.revokeObjectURL(u));
+    };
   }, [detailTarget]);
+
+  // Sinkronkan modal detail bila data SKP terupdate (misal setelah revisi / edit / verifikasi)
+  useEffect(() => {
+    if (!detailTarget) return;
+    const latest = skpList.find((d) => d.id === detailTarget.id);
+    if (latest && latest !== detailTarget) {
+      setDetailTarget(latest);
+    }
+  }, [skpList, detailTarget]);
 
   const salesmanOptions = useMemo(() => {
     const list = accounts.filter((m) => m.role === "Salesman");
@@ -224,7 +511,7 @@ export function SkpModule({
 
     if (account.role === "Salesman") {
       return skpList.filter((d) => {
-        if (d.status === "Draft FC") return false;
+        if (d.status === "Draft FC" || d.status === "Revisi dari TS") return false;
         return (
           d.salesman.toLowerCase() === myName ||
           (d.salesmanCode && d.salesmanCode.toLowerCase() === myCode)
@@ -234,7 +521,13 @@ export function SkpModule({
     if (account.role === "TS") {
       const totalTsAccounts = accounts.filter((a) => a.role === "TS").length;
       return skpList.filter((d) => {
-        if (d.status === "Draft FC") return false;
+        if (
+          d.status === "Draft FC" ||
+          d.status === "Pengajuan Toko Baru" ||
+          d.status === "Ditolak FC"
+        ) {
+          return false;
+        }
         if (totalTsAccounts <= 1) return true;
         return (
           (d.tsCode && d.tsCode.toLowerCase() === myCode) ||
@@ -246,6 +539,7 @@ export function SkpModule({
     return skpList.filter(
       (d) =>
         d.status !== "Draft FC" &&
+        d.status !== "Revisi dari TS" &&
         (!myArea || (d.city || "").trim().toLowerCase() === myArea)
     );
   }, [skpList, isFcOrAdmin, account, accounts]);
@@ -255,19 +549,179 @@ export function SkpModule({
     [roleScopedSkpList]
   );
 
-  const visibleList = useMemo(() => {
+  const picList = useMemo(
+    () => Array.from(new Set(roleScopedSkpList.map((s) => s.salesman).filter(Boolean))).sort(),
+    [roleScopedSkpList]
+  );
+
+  const matchesStatusFilter = useCallback((doc: SkpDocument, filterVal: string): boolean => {
+    if (!filterVal || filterVal === "ALL") return true;
+    const lc = getSkpPeriodLifecycle(doc);
+    switch (filterVal) {
+      case "RUNNING_ACTIVE":
+        return doc.status === "Program Jalan" && !lc.isEnded;
+      case "COMPLETED":
+        return doc.status === "Program Jalan" && lc.isEnded;
+      case "NEEDS_CLAIM":
+        return lc.needsClaimAlert;
+      case "HAS_REVISION":
+        return (
+          doc.status === "Revisi dari TS" ||
+          (doc.revisionHistory?.length || 0) > 0
+        );
+      case "OTHER":
+        return doc.status !== "Program Jalan" && doc.status !== "Program Tidak Jalan";
+      default:
+        return doc.status === filterVal;
+    }
+  }, []);
+
+  const baseFilteredList = useMemo(() => {
     return roleScopedSkpList.filter((d) => {
       const okCity = cityFilter === "ALL" || d.city === cityFilter;
-      const q = search.toLowerCase();
+      const okPic = picFilter === "ALL" || d.salesman === picFilter;
+      const q = search.trim().toLowerCase();
       const okSearch =
         !q ||
         d.skpNumber.toLowerCase().includes(q) ||
         d.store.toLowerCase().includes(q) ||
+        d.city.toLowerCase().includes(q) ||
         d.salesman.toLowerCase().includes(q) ||
+        (d.salesmanCode || "").toLowerCase().includes(q) ||
+        d.ts.toLowerCase().includes(q) ||
         d.program.toLowerCase().includes(q);
-      return okCity && okSearch;
+      return okCity && okPic && okSearch;
     });
-  }, [roleScopedSkpList, cityFilter, search]);
+  }, [roleScopedSkpList, cityFilter, picFilter, search]);
+
+  const visibleList = useMemo(
+    () => baseFilteredList.filter((d) => matchesStatusFilter(d, listStatusFilter)),
+    [baseFilteredList, listStatusFilter, matchesStatusFilter]
+  );
+
+  const rekapFilteredList = useMemo(
+    () => baseFilteredList.filter((d) => matchesStatusFilter(d, rekapStatusFilter)),
+    [baseFilteredList, rekapStatusFilter, matchesStatusFilter]
+  );
+
+  // Reset halaman ke 1 setiap kali filter/search berubah
+  useEffect(() => {
+    setListPage(1);
+    setRekapPage(1);
+    setAddPage(1);
+  }, [search, cityFilter, picFilter, listStatusFilter, rekapStatusFilter, addStatusFilter]);
+
+  // Reset status filter saat ganti akun/role agar tidak nyangkut di opsi role lain
+  useEffect(() => {
+    setPicFilter("ALL");
+    setListStatusFilter("ALL");
+    setRekapStatusFilter("ALL");
+    setAddStatusFilter("ALL");
+  }, [account.id, account.role]);
+
+  // Opsi Filter Status disesuaikan per masing-masing role
+  const listStatusOptions = useMemo(() => {
+    if (isFcOrAdmin || account.role === "KAM") {
+      return [
+        { value: "ALL", label: "Semua Status" },
+        { value: "Draft FC", label: "Draft FC" },
+        { value: "Pengajuan Toko Baru", label: "Pengajuan Toko Baru" },
+        { value: "Revisi dari TS", label: "Revisi dari TS" },
+        { value: "HAS_REVISION", label: "Ada Riwayat Revisi" },
+        { value: "Menunggu TTD TS", label: "Menunggu TTD TS" },
+        { value: "Sudah TTD", label: "Sudah TTD" },
+        { value: "Menunggu Verifikasi FC", label: "Menunggu Verifikasi FC" },
+        { value: "RUNNING_ACTIVE", label: "Program Sedang Berjalan" },
+        { value: "COMPLETED", label: "Program Sudah Selesai" },
+        { value: "NEEDS_CLAIM", label: "Segera Klaim" },
+        { value: "Program Tidak Jalan", label: "Program Tidak Jalan" },
+        { value: "Ditolak FC", label: "Ditolak FC" },
+      ];
+    }
+    if (account.role === "TS") {
+      return [
+        { value: "ALL", label: "Semua Status" },
+        { value: "Menunggu TTD TS", label: "Menunggu TTD TS" },
+        { value: "Revisi dari TS", label: "Revisi dari TS" },
+        { value: "Sudah TTD", label: "Sudah TTD" },
+        { value: "Menunggu Verifikasi FC", label: "Menunggu Verifikasi FC" },
+        { value: "RUNNING_ACTIVE", label: "Program Sedang Berjalan" },
+        { value: "COMPLETED", label: "Program Sudah Selesai" },
+        { value: "NEEDS_CLAIM", label: "Segera Klaim" },
+        { value: "Program Tidak Jalan", label: "Program Tidak Jalan" },
+      ];
+    }
+    if (account.role === "Salesman") {
+      return [
+        { value: "ALL", label: "Semua Status" },
+        { value: "Sudah TTD", label: "Sudah TTD (Siap Lapor)" },
+        { value: "Menunggu Verifikasi FC", label: "Menunggu Verifikasi FC" },
+        { value: "RUNNING_ACTIVE", label: "Program Sedang Berjalan" },
+        { value: "COMPLETED", label: "Program Sudah Selesai" },
+        { value: "NEEDS_CLAIM", label: "Segera Klaim" },
+        { value: "Program Tidak Jalan", label: "Program Tidak Jalan" },
+        { value: "Pengajuan Toko Baru", label: "Pengajuan Toko Baru" },
+        { value: "Ditolak FC", label: "Ditolak FC" },
+        { value: "HAS_REVISION", label: "Ada Riwayat Revisi" },
+      ];
+    }
+    // MD / MDPS
+    return [
+      { value: "ALL", label: "Semua Status" },
+      { value: "Sudah TTD", label: "Sudah TTD" },
+      { value: "RUNNING_ACTIVE", label: "Program Sedang Berjalan" },
+      { value: "COMPLETED", label: "Program Sudah Selesai" },
+      { value: "Program Tidak Jalan", label: "Program Tidak Jalan" },
+    ];
+  }, [isFcOrAdmin, account.role]);
+
+  const rekapStatusOptions = useMemo(() => {
+    const base = [
+      { value: "ALL", label: "Semua Status Program" },
+      { value: "RUNNING_ACTIVE", label: "Sedang Berjalan" },
+      { value: "COMPLETED", label: "Sudah Selesai" },
+      { value: "NEEDS_CLAIM", label: "Segera Klaim" },
+      { value: "Program Tidak Jalan", label: "Program Tidak Jalan" },
+    ];
+    if (isFcOrAdmin || account.role === "KAM" || account.role === "TS") {
+      base.push({ value: "OTHER", label: "Proses / Ditolak" });
+    }
+    return base;
+  }, [isFcOrAdmin, account.role]);
+
+  const addStatusOptions = useMemo(() => {
+    if (account.role === "TS") {
+      return [
+        { value: "ALL", label: "Semua Status" },
+        { value: "Menunggu TTD TS", label: "Menunggu TTD TS" },
+        { value: "Revisi dari TS", label: "Revisi dari TS" },
+        { value: "Sudah TTD", label: "Sudah TTD" },
+        { value: "RUNNING_ACTIVE", label: "Program Sedang Berjalan" },
+        { value: "COMPLETED", label: "Program Sudah Selesai" },
+      ];
+    }
+    if (account.role === "Salesman") {
+      return [
+        { value: "ALL", label: "Semua Status" },
+        { value: "Pengajuan Toko Baru", label: "Pengajuan Toko Baru" },
+        { value: "Menunggu TTD TS", label: "Menunggu TTD TS" },
+        { value: "Sudah TTD", label: "Sudah TTD" },
+        { value: "RUNNING_ACTIVE", label: "Program Sedang Berjalan" },
+        { value: "COMPLETED", label: "Program Sudah Selesai" },
+        { value: "Ditolak FC", label: "Ditolak FC" },
+      ];
+    }
+    return [
+      { value: "ALL", label: "Semua Status" },
+      { value: "Pengajuan Toko Baru", label: "Pengajuan Toko Baru" },
+      { value: "Menunggu TTD TS", label: "Menunggu TTD TS" },
+      { value: "Revisi dari TS", label: "Revisi dari TS" },
+      { value: "Sudah TTD", label: "Sudah TTD" },
+      { value: "RUNNING_ACTIVE", label: "Program Sedang Berjalan" },
+      { value: "COMPLETED", label: "Program Sudah Selesai" },
+      { value: "Ditolak FC", label: "Ditolak FC" },
+    ];
+  }, [account.role]);
 
   const toggleSku = (sku: SkuItem) => {
     setSelectedSkus((prev) => {
@@ -275,6 +729,92 @@ export function SkpModule({
       if (exists) return prev.filter((p) => p.skuId !== sku.id);
       return [...prev, { skuId: sku.id, barcode: sku.barcode, itemName: sku.itemName }];
     });
+  };
+
+  const openQuickSkuModal = (prefill?: string) => {
+    const clean = (prefill || "").trim();
+    if (clean && /^\d+$/.test(clean)) {
+      setNewSkuBarcode(clean);
+      setNewSkuName("");
+    } else {
+      setNewSkuName(clean.toUpperCase());
+      setNewSkuBarcode("");
+    }
+    setNewSkuBrand("");
+    setAutoSelectNewSku(true);
+    setQuickSkuModalOpen(true);
+  };
+
+  const handleSaveQuickSku = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = newSkuName.trim().toUpperCase();
+    const cleanBarcode = newSkuBarcode.trim();
+    const cleanBrand = (newSkuBrand.trim() || cleanName.split(" ")[0] || "").toUpperCase();
+
+    if (!cleanName || !cleanBarcode) {
+      await appAlert({
+        tone: "warning",
+        title: "Data SKU Belum Lengkap",
+        message: "Nama produk SKU dan kode barcode wajib diisi.",
+      });
+      return;
+    }
+
+    const dupBarcode = masterSkus.find(
+      (s) => s.barcode.trim().toLowerCase() === cleanBarcode.toLowerCase()
+    );
+    if (dupBarcode) {
+      await appAlert({
+        tone: "warning",
+        title: "Kode SKU / Barcode Sudah Terdaftar",
+        message: `Kode barcode "${cleanBarcode}" sudah digunakan oleh produk "${dupBarcode.itemName}". Gunakan kode barcode SKU yang berbeda.`,
+      });
+      return;
+    }
+
+    const dupName = masterSkus.find(
+      (s) => s.itemName.trim().toUpperCase() === cleanName
+    );
+    if (dupName) {
+      await appAlert({
+        tone: "warning",
+        title: "Nama Produk SKU Sudah Terdaftar",
+        message: `Produk "${dupName.itemName}" sudah ada di katalog Master Data (barcode: ${dupName.barcode}). Silakan langsung cari dan centang di daftar SKU.`,
+      });
+      return;
+    }
+
+    setSavingQuickSku(true);
+    try {
+      const nextNum = String(masterSkus.length + 1).padStart(3, "0");
+      const newSku: SkuItem = {
+        id: `SKU-${nextNum}-${Date.now().toString().slice(-3)}`,
+        barcode: cleanBarcode,
+        itemName: cleanName,
+        brand: cleanBrand,
+        active: true,
+      };
+      const updatedCatalog = await saveMasterSku(newSku, account.name);
+      setMasterSkus(updatedCatalog);
+      if (autoSelectNewSku) {
+        setSelectedSkus((prev) => [
+          ...prev,
+          { skuId: newSku.id, barcode: newSku.barcode, itemName: newSku.itemName },
+        ]);
+      }
+      setQuickSkuModalOpen(false);
+      setNewSkuName("");
+      setNewSkuBarcode("");
+      setNewSkuBrand("");
+      setSkuSearch("");
+      onToast(
+        autoSelectNewSku
+          ? `SKU "${newSku.itemName}" disimpan ke Master Katalog & langsung terpilih!`
+          : `SKU "${newSku.itemName}" berhasil disimpan ke Master Katalog!`
+      );
+    } finally {
+      setSavingQuickSku(false);
+    }
   };
 
   const handleExcelFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -304,6 +844,11 @@ export function SkpModule({
 
   const handleGenerateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    const resolvedClaimDeadline: number | null =
+      claimDeadlineMode === "unlimited"
+        ? null
+        : Math.max(1, Math.floor(Number(claimDeadlineDays) || 30));
+
     if (createMode === "excel") {
       if (!excelRows.length) {
         await appAlert({
@@ -314,21 +859,54 @@ export function SkpModule({
         return;
       }
       const next = await createSkpDocumentsBatch(
-        excelRows.map((r) => ({ ...r, selectedSkus })),
+        excelRows.map((r) => {
+          const matchedSales = salesmanOptions.find(
+            (s) =>
+              s.name.toLowerCase() === String(r.salesman || "").trim().toLowerCase() ||
+              (s.code && s.code.toLowerCase() === String(r.salesman || "").trim().toLowerCase()) ||
+              (s.username && s.username.toLowerCase() === String(r.salesman || "").trim().toLowerCase())
+          );
+          return {
+            ...r,
+            claimDeadlineDays: resolvedClaimDeadline,
+            salesman: matchedSales?.name || r.salesman,
+            salesmanCode: matchedSales?.code || matchedSales?.username,
+            selectedSkus,
+          };
+        }),
         account,
         false
       );
       setSkpList(next);
       onToast(`${excelRows.length} SKP berhasil digenerate sebagai Draft FC!`);
     } else if (createMode === "tambah-toko") {
-      if (!store.trim() || !budgetNumber.trim()) {
+      if (
+        !store.trim() ||
+        !city.trim() ||
+        !program.trim() ||
+        !periodStart ||
+        !periodEnd ||
+        !budgetNumber.trim() ||
+        !(Number(budgetAmount) > 0)
+      ) {
         await appAlert({
           tone: "warning",
-          title: "Data Belum Lengkap",
-          message: "Nama toko dan nomor budget wajib diisi.",
+          title: "Data Pengajuan Belum Valid",
+          message:
+            "Nama toko, kota, judul program, periode, nomor budget, dan nominal budget (> 0) wajib diisi dengan valid.",
         });
         return;
       }
+      if (periodEnd < periodStart) {
+        await appAlert({
+          tone: "warning",
+          title: "Periode Program Tidak Valid",
+          message: "Tanggal Periode Selesai tidak boleh lebih awal dari Periode Mulai.",
+        });
+        return;
+      }
+      const isSalesmanActor = account.role === "Salesman";
+      const matchedSales = salesmanOptions.find((s) => s.name === salesmanName);
       const next = await requestAdditionalStore(account, {
         store,
         city,
@@ -340,18 +918,29 @@ export function SkpModule({
         periodEnd,
         budgetNumber,
         budgetAmount,
-        salesman: account.name,
-        salesmanCode: account.code,
+        claimDeadlineDays: resolvedClaimDeadline,
+        salesman: isSalesmanActor ? account.name : matchedSales?.name || salesmanName || account.name,
+        salesmanCode: isSalesmanActor
+          ? account.code || account.username
+          : matchedSales?.code || matchedSales?.username || account.code || account.username,
         selectedSkus,
       });
       setSkpList(next);
-      onToast(`Pengajuan toko tambahan "${store}" dikirim ke FC untuk review!`);
+      onToast(`Pengajuan toko tambahan "${store}" diterima dan dikirim ke FC untuk review!`);
     } else if (createMode === "edit" && editingSkpId) {
-      if (!store.trim() || !budgetNumber.trim()) {
+      if (!store.trim() || !budgetNumber.trim() || !(Number(budgetAmount) > 0)) {
         await appAlert({
           tone: "warning",
-          title: "Data Belum Lengkap",
-          message: "Nama toko dan nomor budget wajib diisi.",
+          title: "Data Belum Valid",
+          message: "Nama toko, nomor budget, dan nominal budget (> 0) wajib diisi.",
+        });
+        return;
+      }
+      if (periodEnd < periodStart) {
+        await appAlert({
+          tone: "warning",
+          title: "Periode Program Tidak Valid",
+          message: "Tanggal Periode Selesai tidak boleh lebih awal dari Periode Mulai.",
         });
         return;
       }
@@ -369,6 +958,7 @@ export function SkpModule({
           periodEnd,
           budgetNumber,
           budgetAmount,
+          claimDeadlineDays: resolvedClaimDeadline,
           salesman: salesmanName,
           salesmanCode: matchedSales?.code || matchedSales?.username,
           selectedSkus,
@@ -378,11 +968,19 @@ export function SkpModule({
       setSkpList(next);
       onToast("Dokumen SKP berhasil diperbarui!");
     } else {
-      if (!store.trim() || !budgetNumber.trim()) {
+      if (!store.trim() || !budgetNumber.trim() || !(Number(budgetAmount) > 0)) {
         await appAlert({
           tone: "warning",
-          title: "Data Belum Lengkap",
-          message: "Nama toko dan nomor budget wajib diisi.",
+          title: "Data Belum Valid",
+          message: "Nama toko, nomor budget, dan nominal budget (> 0) wajib diisi.",
+        });
+        return;
+      }
+      if (periodEnd < periodStart) {
+        await appAlert({
+          tone: "warning",
+          title: "Periode Program Tidak Valid",
+          message: "Tanggal Periode Selesai tidak boleh lebih awal dari Periode Mulai.",
         });
         return;
       }
@@ -400,6 +998,7 @@ export function SkpModule({
             periodEnd,
             budgetNumber,
             budgetAmount,
+            claimDeadlineDays: resolvedClaimDeadline,
             salesman: salesmanName,
             salesmanCode: matchedSales?.code || matchedSales?.username,
             selectedSkus,
@@ -419,47 +1018,206 @@ export function SkpModule({
     setSelectedSkus([]);
   };
 
+  const openReportModal = async (doc: SkpDocument, mode: "running" | "not_running") => {
+    setReportTarget({ doc, mode });
+    setNotRunningReason(mode === "not_running" ? doc.notRunningReason || "" : "");
+    setRevisionResponseInput("");
+
+    // Muat file lampiran sebelumnya (jika ada, misal saat FC meminta revisi) agar Salesman bisa lihat, hapus, atau pakai file lama
+    const existingFiles = getDocProofFiles(doc);
+    if (existingFiles.length === 0) {
+      setReportProofFiles([]);
+      return;
+    }
+
+    const hydrated = await Promise.all(
+      existingFiles.map(async (f) => {
+        if (f.dataUrl) {
+          return { ...f, isExisting: true };
+        }
+        const resolved = await getMediaLocally(f.key);
+        return {
+          ...f,
+          dataUrl: resolved || undefined,
+          isExisting: true,
+        };
+      })
+    );
+    setReportProofFiles(hydrated);
+  };
+
+  const openProofFilePreview = async (file: SkpProofFile) => {
+    let src = file.dataUrl || null;
+    if (!src && file.key) {
+      if (
+        file.key.startsWith("data:") ||
+        file.key.startsWith("http://") ||
+        file.key.startsWith("https://")
+      ) {
+        src = file.key;
+      } else {
+        src = await getMediaLocally(file.key);
+      }
+    }
+    if (!src) {
+      await appAlert({
+        tone: "warning",
+        title: "File Tidak Tersedia di Perangkat Ini",
+        message:
+          "File lama hanya tersimpan lokal sebelum sinkronisasi cloud. Silakan hapus dan upload ulang file baru jika diperlukan.",
+      });
+      return;
+    }
+    const blobUrl = src.startsWith("data:") ? dataUrlToBlobUrl(src) : src;
+    if (blobUrl) {
+      window.open(blobUrl, "_blank", "noopener,noreferrer");
+    }
+  };
+
   const handleProofUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const dataUrl = await fileToDataUrl(file, true);
-    const ext = file.name.split(".").pop() || "pdf";
-    const key = generateMediaKey("skp-proof", reportTarget?.doc.skpNumber || "skp", ext);
-    await saveMediaLocally(key, dataUrl, file.name);
-    setProofFile({ key, name: file.name });
+    const fileList = Array.from(e.target.files || []);
+    e.target.value = "";
+    if (fileList.length === 0) return;
+
+    const oversized = fileList.filter((f) => f.size > 6 * 1024 * 1024);
+    if (oversized.length > 0) {
+      await appAlert({
+        tone: "warning",
+        title: "Ukuran File Terlalu Besar",
+        message: `File berikut melebihi batas 6 MB dan tidak ditambahkan: ${oversized
+          .map((f) => f.name)
+          .join(", ")}.`,
+      });
+    }
+
+    const validFiles = fileList.filter((f) => f.size <= 6 * 1024 * 1024);
+    if (validFiles.length === 0) return;
+
+    const added: Array<SkpProofFile & { isExisting?: boolean }> = [];
+    for (let i = 0; i < validFiles.length; i += 1) {
+      const file = validFiles[i];
+      const dataUrl = await fileToDataUrl(file, true);
+      const ext = file.name.split(".").pop() || "pdf";
+      const key = generateMediaKey(
+        "skp-proof",
+        `${reportTarget?.doc.skpNumber || "skp"}_${i}`,
+        ext
+      );
+      await saveMediaLocally(key, dataUrl, file.name);
+      added.push({
+        id: `proof-${Date.now()}-${i}-${Math.floor(Math.random() * 1000)}`,
+        key,
+        name: file.name,
+        dataUrl,
+        uploadedAt: new Date().toISOString(),
+        isExisting: false,
+      });
+    }
+
+    setReportProofFiles((prev) => [...prev, ...added]);
+    onToast(`${added.length} file lampiran ditambahkan.`);
+  };
+
+  const handleRemoveReportProofFile = (fileId: string) => {
+    setReportProofFiles((prev) => prev.filter((f) => f.id !== fileId));
   };
 
   const handleSubmitReport = async () => {
     if (!reportTarget) return;
-    const res = await reportSkpExecution(reportTarget.doc.id, account, {
-      status: reportTarget.mode,
-      reason: notRunningReason,
-      proofKey: proofFile?.key,
-      proofName: proofFile?.name,
-    });
-    if (!res.success) {
+    setSubmittingReport(true);
+    try {
+      const cleanFiles: SkpProofFile[] = reportProofFiles.map(
+        ({ isExisting: _ignored, ...rest }) => rest
+      );
+      const res = await reportSkpExecution(reportTarget.doc.id, account, {
+        status: reportTarget.mode,
+        reason: notRunningReason,
+        revisionResponse: revisionResponseInput,
+        proofFiles: cleanFiles,
+      });
+      if (!res.success) {
+        await appAlert({
+          tone: "error",
+          title: "Gagal Mengirim Laporan SKP",
+          message: res.error || "Terjadi kesalahan saat mengirim laporan pelaksanaan program.",
+        });
+        return;
+      }
+      if (res.list) setSkpList(res.list);
+      setReportTarget(null);
+      setNotRunningReason("");
+      setRevisionResponseInput("");
+      setReportProofFiles([]);
+      onToast("Laporan pelaksanaan program dikirim ke FC untuk verifikasi!");
+    } finally {
+      setSubmittingReport(false);
+    }
+  };
+
+  const handleSubmitRevision = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!revisionModalTarget) return;
+    const cleanNote = revisionNoteInput.trim();
+    if (!cleanNote) {
       await appAlert({
-        tone: "error",
-        title: "Gagal Mengirim Laporan SKP",
-        message: res.error || "Terjadi kesalahan saat mengirim laporan pelaksanaan program.",
+        tone: "warning",
+        title: "Catatan Revisi Wajib Diisi",
+        message: "Tuliskan alasan atau poin yang perlu direvisi agar tercatat jelas di riwayat revisi.",
       });
       return;
     }
-    if (res.list) setSkpList(res.list);
-    setReportTarget(null);
-    setNotRunningReason("");
-    setProofFile(null);
-    onToast("Laporan pelaksanaan program dikirim ke FC untuk verifikasi!");
+
+    setSubmittingRevision(true);
+    try {
+      if (revisionModalTarget.direction === "ts_to_fc") {
+        const res = await requestSkpRevisionFromTs(
+          revisionModalTarget.doc.id,
+          account,
+          cleanNote
+        );
+        if (!res.success) {
+          await appAlert({
+            tone: "error",
+            title: "Gagal Mengirim Revisi",
+            message: res.error || "Terjadi kesalahan saat mengembalikan SKP ke FC.",
+          });
+          return;
+        }
+        if (res.list) setSkpList(res.list);
+        onToast(`SKP ${revisionModalTarget.doc.skpNumber} dikembalikan ke FC untuk revisi!`);
+      } else {
+        const next = await verifySkpExecutionAsFc(
+          revisionModalTarget.doc.id,
+          account,
+          false,
+          cleanNote
+        );
+        setSkpList(next);
+        onToast(`Laporan SKP ${revisionModalTarget.doc.skpNumber} dikembalikan ke Salesman untuk revisi.`);
+      }
+      setRevisionModalTarget(null);
+      setRevisionNoteInput("");
+    } finally {
+      setSubmittingRevision(false);
+    }
   };
 
   const handleSubmitClaim = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!claimTarget) return;
-    const next = await updateSkpClaim(claimTarget.id, account, {
+    const res = await updateSkpClaim(claimTarget.id, account, {
       claimStatus,
       claimAmount: claimAmount ? Number(claimAmount) : undefined,
     });
-    setSkpList(next);
+    if (!res.success) {
+      await appAlert({
+        tone: "warning",
+        title: "Klaim Belum Dapat Diproses",
+        message: res.error || "Update klaim baru bisa dilakukan setelah periode program selesai.",
+      });
+      return;
+    }
+    if (res.list) setSkpList(res.list);
     setClaimTarget(null);
     setClaimAmount("");
     onToast(`Status klaim SKP ${claimTarget.skpNumber} tersimpan!`);
@@ -468,6 +1226,8 @@ export function SkpModule({
   const openCreateModal = (mode: "manual" | "excel" | "tambah-toko") => {
     setEditingSkpId(null);
     setCreateMode(mode);
+    setClaimDeadlineMode("limited");
+    setClaimDeadlineDays(30);
     setCreateModalOpen(true);
   };
 
@@ -482,11 +1242,32 @@ export function SkpModule({
     setMechanism(doc.mechanism || "");
     setPeriodStart(doc.periodStart);
     setPeriodEnd(doc.periodEnd);
+    if (doc.claimDeadlineDays === null || (doc.claimDeadlineDays !== undefined && doc.claimDeadlineDays <= 0)) {
+      setClaimDeadlineMode("unlimited");
+      setClaimDeadlineDays(30);
+    } else {
+      setClaimDeadlineMode("limited");
+      setClaimDeadlineDays(doc.claimDeadlineDays ?? 30);
+    }
     setBudgetNumber(doc.budgetNumber);
     setBudgetAmount(doc.budgetAmount);
     setSalesmanName(doc.salesman);
     setSelectedSkus(doc.selectedSkus || []);
     setCreateModalOpen(true);
+  };
+
+  const handleRejectAdditionalStore = async (item: SkpDocument) => {
+    const reason = await appPrompt({
+      tone: "danger",
+      title: `Tolak Pengajuan Toko "${item.store}"?`,
+      message: `Tuliskan alasan penolakan pengajuan toko tambahan (${item.skpNumber}) agar tercatat untuk Salesman:`,
+      placeholder: "Contoh: Budget area sudah penuh / toko tidak memenuhi syarat program...",
+      confirmLabel: "Tolak Pengajuan",
+    });
+    if (reason === null) return;
+    const next = await approveAdditionalStore(item.id, account, false, reason);
+    setSkpList(next);
+    onToast(`Pengajuan toko ${item.store} ditolak.`);
   };
 
   const handleDeleteSkp = async (doc: SkpDocument) => {
@@ -504,17 +1285,70 @@ export function SkpModule({
   };
 
   const additionalRequests = useMemo(
-    () => roleScopedSkpList.filter((s) => s.isAdditionalStore || s.status === "Pengajuan Toko Baru"),
+    () =>
+      baseFilteredList.filter(
+        (s) =>
+          (s.isAdditionalStore || s.status === "Pengajuan Toko Baru") &&
+          matchesStatusFilter(s, addStatusFilter)
+      ),
+    [baseFilteredList, addStatusFilter, matchesStatusFilter]
+  );
+
+  const totalAdditionalCount = useMemo(
+    () =>
+      roleScopedSkpList.filter((s) => s.isAdditionalStore || s.status === "Pengajuan Toko Baru")
+        .length,
     [roleScopedSkpList]
   );
 
+  const paginatedList = useMemo(() => {
+    const start = (listPage - 1) * listPageSize;
+    return visibleList.slice(start, start + listPageSize);
+  }, [visibleList, listPage, listPageSize]);
+
+  const paginatedRekapList = useMemo(() => {
+    const start = (rekapPage - 1) * rekapPageSize;
+    return rekapFilteredList.slice(start, start + rekapPageSize);
+  }, [rekapFilteredList, rekapPage, rekapPageSize]);
+
+  const paginatedAdditionalList = useMemo(() => {
+    const start = (addPage - 1) * addPageSize;
+    return additionalRequests.slice(start, start + addPageSize);
+  }, [additionalRequests, addPage, addPageSize]);
+
+  // Summary cards di Dashboard Rekap Program otomatis menyesuaikan data hasil filter
   const rekapStats = useMemo(() => {
-    const jalan = visibleList.filter((s) => s.status === "Program Jalan").length;
-    const tidakJalan = visibleList.filter((s) => s.status === "Program Tidak Jalan").length;
-    const sudahKlaim = visibleList.filter((s) => s.claimStatus === "Sudah").length;
-    const totalKlaim = visibleList.reduce((sum, s) => sum + (s.claimAmount || 0), 0);
-    return { jalan, tidakJalan, sudahKlaim, totalKlaim };
-  }, [visibleList]);
+    let jalanAktif = 0;
+    let selesai = 0;
+    let segeraKlaim = 0;
+    let tidakJalan = 0;
+    let sudahKlaim = 0;
+    let totalKlaim = 0;
+    rekapFilteredList.forEach((s) => {
+      const lc = getSkpPeriodLifecycle(s);
+      if (s.status === "Program Jalan") {
+        if (lc.isEnded) {
+          selesai += 1;
+          if (lc.needsClaimAlert) segeraKlaim += 1;
+        } else {
+          jalanAktif += 1;
+        }
+      } else if (s.status === "Program Tidak Jalan") {
+        tidakJalan += 1;
+      }
+      if (s.claimStatus === "Sudah") sudahKlaim += 1;
+      totalKlaim += s.claimAmount || 0;
+    });
+    return {
+      total: rekapFilteredList.length,
+      jalanAktif,
+      selesai,
+      segeraKlaim,
+      tidakJalan,
+      sudahKlaim,
+      totalKlaim,
+    };
+  }, [rekapFilteredList]);
 
   return (
     <div className="module-container">
@@ -530,12 +1364,44 @@ export function SkpModule({
         <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
           <button
             className="btn-soft-action"
-            onClick={() => {
-              void downloadSkpZip(visibleList);
-              onToast(`Menyiapkan ZIP ${visibleList.length} dokumen SKP...`);
+            onClick={async () => {
+              const targetList =
+                tab === "rekap"
+                  ? rekapFilteredList
+                  : tab === "tambah-toko"
+                  ? additionalRequests
+                  : visibleList;
+              if (targetList.length === 0) {
+                await appAlert({
+                  tone: "info",
+                  title: "Tidak Ada Dokumen SKP",
+                  message: "Tidak ada dokumen SKP yang sesuai filter saat ini untuk didownload ke ZIP.",
+                });
+                return;
+              }
+              const activeStatus =
+                tab === "rekap"
+                  ? rekapStatusFilter
+                  : tab === "tambah-toko"
+                  ? addStatusFilter
+                  : listStatusFilter;
+              const filterParts = [
+                tab === "tambah-toko" ? "Toko_Tambahan" : "",
+                cityFilter !== "ALL" ? `Area_${cityFilter}` : "",
+                picFilter !== "ALL" ? picFilter : "",
+                activeStatus !== "ALL" ? activeStatus : "",
+              ].filter(Boolean);
+              await downloadSkpZip(targetList, filterParts.join("_") || undefined);
+              onToast(`ZIP ${targetList.length} dokumen SKP (sesuai filter aktif) berhasil didownload!`);
             }}
           >
-            <Archive size={15} /> Download ZIP SKP
+            <Archive size={15} /> Download ZIP SKP (
+            {tab === "rekap"
+              ? rekapFilteredList.length
+              : tab === "tambah-toko"
+              ? additionalRequests.length
+              : visibleList.length}
+            )
           </button>
           {isFcOrAdmin && (
             <>
@@ -564,46 +1430,11 @@ export function SkpModule({
         </div>
       </div>
 
-      {/* 4-Step Flow Indicator */}
-      <div className="process-flow-banner">
-        <div className="process-step-chip">
-          <span>01</span>
-          <div>
-            <strong>Upload Excel / Buat SKP</strong>
-            <small>Pilih SKU dari 59 Master</small>
-          </div>
-        </div>
-        <ChevronRight size={16} />
-        <div className="process-step-chip">
-          <span>02</span>
-          <div>
-            <strong>Review FC → Kirim TS</strong>
-            <small>Mapping kota → TS otomatis</small>
-          </div>
-        </div>
-        <ChevronRight size={16} />
-        <div className="process-step-chip">
-          <span>03</span>
-          <div>
-            <strong>TTD Digital TS</strong>
-            <small>Distribusi otomatis ke Salesman</small>
-          </div>
-        </div>
-        <ChevronRight size={16} />
-        <div className="process-step-chip">
-          <span>04</span>
-          <div>
-            <strong>Laporan Salesman & Klaim</strong>
-            <small>Jalan / Tidak Jalan + Verifikasi FC</small>
-          </div>
-        </div>
-      </div>
-
-      {/* Sub-Tabs */}
-      <div className="table-controls-bar">
+      {/* Sub-Tabs & Toolbar Filter 1 Baris Sejajar */}
+      <div className="skp-toolbar-row">
         <div className="role-tabs-segmented">
           <button className={tab === "list" ? "active" : ""} onClick={() => setTab("list")}>
-            Daftar SKP ({skpList.length})
+            Daftar SKP ({roleScopedSkpList.length})
           </button>
           <button className={tab === "rekap" ? "active" : ""} onClick={() => setTab("rekap")}>
             Dashboard Rekap Program
@@ -612,31 +1443,76 @@ export function SkpModule({
             className={tab === "tambah-toko" ? "active" : ""}
             onClick={() => setTab("tambah-toko")}
           >
-            Pengajuan Tambah Toko ({additionalRequests.length})
+            Pengajuan Tambah Toko ({totalAdditionalCount})
           </button>
         </div>
 
-        <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
-          <div className="search-field-rounded" style={{ minWidth: 220 }}>
+        <div className="skp-toolbar-filters">
+          <div className="skp-search-input-wrap">
             <Search size={14} />
             <input
-              placeholder="Cari No SKP, toko, salesman..."
+              placeholder="Cari No SKP, toko, PIC salesman..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
             />
           </div>
-          <div style={{ minWidth: 165 }}>
+          <div className="skp-filter-select-wrap">
             <SearchableSelect
               compact
               clearable
               value={cityFilter}
               onChange={setCityFilter}
-              placeholder="Cari kota..."
+              placeholder="Semua Kota"
               options={[
                 { value: "ALL", label: "Semua Kota" },
                 ...citiesList.map((c) => ({ value: c, label: c })),
               ]}
             />
+          </div>
+          {account.role !== "Salesman" && (
+            <div className="skp-filter-select-wrap pic">
+              <SearchableSelect
+                compact
+                clearable
+                value={picFilter}
+                onChange={setPicFilter}
+                placeholder="Semua PIC"
+                options={[
+                  { value: "ALL", label: "Semua PIC Salesman" },
+                  ...picList.map((p) => ({ value: p, label: p })),
+                ]}
+              />
+            </div>
+          )}
+          <div className="skp-filter-select-wrap status">
+            {tab === "list" ? (
+              <SearchableSelect
+                compact
+                clearable
+                value={listStatusFilter}
+                onChange={setListStatusFilter}
+                placeholder="Semua Status"
+                options={listStatusOptions}
+              />
+            ) : tab === "rekap" ? (
+              <SearchableSelect
+                compact
+                clearable
+                value={rekapStatusFilter}
+                onChange={setRekapStatusFilter}
+                placeholder="Semua Status Program"
+                options={rekapStatusOptions}
+              />
+            ) : (
+              <SearchableSelect
+                compact
+                clearable
+                value={addStatusFilter}
+                onChange={setAddStatusFilter}
+                placeholder="Semua Status"
+                options={addStatusOptions}
+              />
+            )}
           </div>
         </div>
       </div>
@@ -655,7 +1531,9 @@ export function SkpModule({
                   <th>Nomor SKP</th>
                   <th>Toko & Kota</th>
                   <th>Program & Budget</th>
-                  <th>TS & Salesman PIC</th>
+                  <th>Periode & Sisa Hari</th>
+                  <th>PIC Salesman</th>
+                  <th>TS</th>
                   <th>SKU</th>
                   <th>Status</th>
                   <th>Klaim</th>
@@ -663,19 +1541,38 @@ export function SkpModule({
                 </tr>
               </thead>
               <tbody>
-                {visibleList.length === 0 ? (
+                {paginatedList.length === 0 ? (
                   <tr>
-                    <td colSpan={8} style={{ textAlign: "center", padding: 28 }} className="muted-text">
-                      Belum ada dokumen SKP. Klik <strong>"Buat SKP Manual"</strong>, <strong>"Upload Excel SKP"</strong>, atau <strong>"Ajukan Tambah Toko"</strong> untuk mulai.
+                    <td colSpan={10} style={{ textAlign: "center", padding: 28 }} className="muted-text">
+                      {roleScopedSkpList.length === 0 ? (
+                        <>
+                          Belum ada dokumen SKP. Klik <strong>"Buat SKP Manual"</strong>, <strong>"Upload Excel SKP"</strong>, atau <strong>"Ajukan Tambah Toko"</strong> untuk mulai.
+                        </>
+                      ) : (
+                        <>Tidak ada dokumen SKP yang sesuai dengan filter saat ini.</>
+                      )}
                     </td>
                   </tr>
                 ) : (
-                  visibleList.map((item) => (
-                  <tr key={item.id}>
+                  paginatedList.map((item) => {
+                    const lc = getSkpPeriodLifecycle(item);
+                    const rowToneClass =
+                      item.status === "Program Jalan"
+                        ? lc.needsClaimAlert
+                          ? "skp-row-claim-now"
+                          : lc.isEnded
+                          ? "skp-row-completed"
+                          : "skp-row-running"
+                        : "";
+                    return (
+                  <tr key={item.id} className={rowToneClass}>
                     <td>
                       <strong>{item.skpNumber}</strong>
                       <br />
-                      <small className="muted-text">{item.programType}</small>
+                      <small className="muted-text">
+                        {item.programType}
+                        {item.isAdditionalStore ? " • Toko Tambahan" : ""}
+                      </small>
                     </td>
                     <td>
                       <strong>{item.store}</strong>
@@ -689,23 +1586,88 @@ export function SkpModule({
                       </small>
                     </td>
                     <td>
+                      <div className="skp-period-range-text">
+                        {formatIndoDate(item.periodStart)} - {formatIndoDate(item.periodEnd)}
+                      </div>
+                      <span className={`skp-period-pill ${lc.badgeTone}`}>
+                        <Clock size={10} /> {lc.countdownLabel}
+                      </span>
+                    </td>
+                    <td>
+                      <strong>{item.salesman || "-"}</strong>
+                      {item.salesmanCode && (
+                        <>
+                          <br />
+                          <small className="muted-text">{item.salesmanCode}</small>
+                        </>
+                      )}
+                    </td>
+                    <td>
                       <div>{item.ts}</div>
-                      <small className="muted-text">PIC: {item.salesman}</small>
                     </td>
                     <td>{item.selectedSkus.length} SKU</td>
                     <td>
-                      <StatusBadge status={item.status} />
+                      <div style={{ display: "flex", alignItems: "center", gap: 5, flexWrap: "wrap" }}>
+                        <StatusBadge status={lc.displayStatus} />
+                        {lc.needsClaimAlert && (
+                          <span className="skp-segera-klaim-tag">Segera Klaim</span>
+                        )}
+                      </div>
+                      {(() => {
+                        const proofCount = getDocProofFiles(item).length;
+                        const revCount = item.revisionHistory?.length || 0;
+                        if (proofCount === 0 && revCount === 0) return null;
+                        return (
+                          <div className="skp-status-inline-meta">
+                            {proofCount > 0 && (
+                              <button
+                                type="button"
+                                className="skp-inline-link proof"
+                                onClick={() => setDetailTarget(item)}
+                                title={`Lihat ${proofCount} lampiran bukti dari Salesman`}
+                              >
+                                <Paperclip size={11} />{" "}
+                                {proofCount > 1 ? `${proofCount} Bukti` : "Bukti"}
+                              </button>
+                            )}
+                            {proofCount > 0 && revCount > 0 && (
+                              <span className="skp-meta-dot">•</span>
+                            )}
+                            {revCount > 0 && (
+                              <button
+                                type="button"
+                                className="skp-inline-link revision"
+                                onClick={() => setDetailTarget(item)}
+                                title={`Revisi terakhir: ${item.revisionHistory![revCount - 1].note}`}
+                              >
+                                <History size={11} /> {revCount} Revisi
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })()}
                       {item.notRunningReason && (
-                        <div className="muted-text cell-text-wrap" style={{ fontSize: 11, maxWidth: 180, marginTop: 3 }}>
-                          Alasan: {item.notRunningReason}
+                        <div
+                          className="muted-text skp-reason-truncate"
+                          title={item.notRunningReason}
+                        >
+                          {item.notRunningReason}
                         </div>
                       )}
                     </td>
                     <td>
-                      <strong>{item.claimStatus}</strong>
+                      <strong className={lc.needsClaimAlert ? "skp-claim-urgent-text" : ""}>
+                        {item.claimStatus}
+                      </strong>
                       {item.claimAmount ? (
                         <div className="muted-text" style={{ fontSize: 11 }}>
                           {currency.format(item.claimAmount)}
+                        </div>
+                      ) : lc.needsClaimAlert ? (
+                        <div className="skp-claim-urgent-sub">Segera Klaim</div>
+                      ) : item.status === "Program Jalan" && !lc.isEnded ? (
+                        <div className="muted-text" style={{ fontSize: 10.5 }}>
+                          Tunggu selesai
                         </div>
                       ) : null}
                     </td>
@@ -714,47 +1676,86 @@ export function SkpModule({
                         <button
                           className="btn-table-action outline"
                           onClick={() => setDetailTarget(item)}
-                          title="Lihat detail & PDF"
+                          title="Lihat detail, bukti & riwayat revisi"
                         >
                           <Eye size={12} /> Detail
                         </button>
 
-                        {isFcOrAdmin && item.status === "Draft FC" && (
+                        {isFcOrAdmin && item.status === "Pengajuan Toko Baru" && (
+                          <>
+                            <button
+                              className="btn-table-action green"
+                              onClick={async () => {
+                                const next = await approveAdditionalStore(item.id, account, true);
+                                setSkpList(next);
+                                onToast(`Toko tambahan ${item.store} disetujui FC & dikirim ke ${item.ts} untuk TTD!`);
+                              }}
+                            >
+                              <Check size={12} /> Approve -&gt; TS
+                            </button>
+                            <button
+                              className="btn-table-action danger"
+                              onClick={() => void handleRejectAdditionalStore(item)}
+                            >
+                              Tolak
+                            </button>
+                          </>
+                        )}
+
+                        {isFcOrAdmin && (item.status === "Draft FC" || item.status === "Revisi dari TS") && (
                           <button
                             className="btn-table-action"
                             onClick={async () => {
+                              const wasRev = item.status === "Revisi dari TS";
                               const next = await reviewAndSendToTs(item.id, account);
                               setSkpList(next);
-                              onToast(`SKP ${item.skpNumber} dikirim ke ${item.ts}!`);
+                              onToast(
+                                wasRev
+                                  ? `SKP ${item.skpNumber} hasil revisi dikirim ulang ke ${item.ts}!`
+                                  : `SKP ${item.skpNumber} dikirim ke ${item.ts}!`
+                              );
                             }}
                           >
-                            <Send size={12} /> Kirim ke TS
+                            <Send size={12} />{" "}
+                            {item.status === "Revisi dari TS" ? "Kirim Ulang ke TS" : "Kirim ke TS"}
                           </button>
                         )}
 
                         {isTs && item.status === "Menunggu TTD TS" && (
-                          <button
-                            className="btn-table-action"
-                            onClick={() => {
-                              setTsSignTarget(item);
-                              setTsSignatureText(`TTD_${account.name}`);
-                            }}
-                          >
-                            <PenTool size={12} /> TTD TS
-                          </button>
+                          <>
+                            <button
+                              className="btn-table-action"
+                              onClick={() => {
+                                setTsSignTarget(item);
+                                setTsSignatureText(`TTD_${account.name}`);
+                              }}
+                            >
+                              <PenTool size={12} /> TTD TS
+                            </button>
+                            <button
+                              className="btn-table-action danger"
+                              onClick={() => {
+                                setRevisionModalTarget({ doc: item, direction: "ts_to_fc" });
+                                setRevisionNoteInput("");
+                              }}
+                              title="Kembalikan SKP ke FC untuk diperbaiki sebelum TTD"
+                            >
+                              <RotateCcw size={12} /> Revisi ke FC
+                            </button>
+                          </>
                         )}
 
                         {isSalesman && item.status === "Sudah TTD" && (
                           <>
                             <button
                               className="btn-table-action green"
-                              onClick={() => setReportTarget({ doc: item, mode: "running" })}
+                              onClick={() => void openReportModal(item, "running")}
                             >
                               Lapor Jalan
                             </button>
                             <button
                               className="btn-table-action danger"
-                              onClick={() => setReportTarget({ doc: item, mode: "not_running" })}
+                              onClick={() => void openReportModal(item, "not_running")}
                             >
                               Tidak Jalan
                             </button>
@@ -775,28 +1776,48 @@ export function SkpModule({
                             </button>
                             <button
                               className="btn-table-action danger"
-                              onClick={async () => {
-                                const next = await verifySkpExecutionAsFc(item.id, account, false);
-                                setSkpList(next);
-                                onToast(`SKP ${item.skpNumber} dikembalikan ke Salesman.`);
+                              onClick={() => {
+                                setRevisionModalTarget({ doc: item, direction: "fc_to_salesman" });
+                                setRevisionNoteInput("");
                               }}
                             >
-                              Revisi
+                              <RotateCcw size={12} /> Revisi
                             </button>
                           </>
                         )}
 
                         {isSalesman && item.status === "Program Jalan" && (
-                          <button
-                            className="btn-table-action outline"
-                            onClick={() => {
-                              setClaimTarget(item);
-                              setClaimStatus(item.claimStatus);
-                              setClaimAmount(item.claimAmount ? String(item.claimAmount) : "");
-                            }}
-                          >
-                            Update Klaim
-                          </button>
+                          lc.canClaim ? (
+                            <button
+                              className={`btn-table-action ${
+                                item.claimStatus === "Belum" ? "amber" : "outline"
+                              }`}
+                              onClick={() => {
+                                setClaimTarget(item);
+                                setClaimStatus(item.claimStatus);
+                                setClaimAmount(item.claimAmount ? String(item.claimAmount) : "");
+                              }}
+                              title="Periode program sudah selesai, silakan update status klaim"
+                            >
+                              Update Klaim
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className="btn-table-action locked"
+                              disabled
+                              title={
+                                lc.isClaimExpired
+                                  ? `Batas waktu klaim (${lc.claimDeadlineDays} hari setelah periode selesai) sudah berakhir.`
+                                  : `Update klaim baru bisa dilakukan setelah periode program selesai (${formatIndoDate(item.periodEnd)})`
+                              }
+                            >
+                              <Lock size={11} />{" "}
+                              {lc.isClaimExpired
+                                ? "Batas Klaim Habis"
+                                : `Klaim (${lc.daysRemaining === 0 ? "Besok" : `${lc.daysRemaining} hr`})`}
+                            </button>
+                          )
                         )}
 
                         {isFcOrAdmin && (
@@ -822,27 +1843,44 @@ export function SkpModule({
                       </div>
                     </td>
                   </tr>
-                ))
+                    );
+                  })
                 )}
               </tbody>
             </table>
           </div>
+
+          <TablePagination
+            totalItems={visibleList.length}
+            currentPage={listPage}
+            pageSize={listPageSize}
+            onPageChange={setListPage}
+            onPageSizeChange={setListPageSize}
+            itemLabel="dokumen SKP"
+          />
         </article>
       )}
 
       {tab === "rekap" && (
         <>
-          <section className="triad-summary-bar">
+          <section className="triad-summary-bar skp-rekap-kpi-5">
             <div>
-              <strong>{visibleList.length} SKP</strong>
-              <span>Total Program SKP</span>
+              <strong>{rekapStats.total} SKP</strong>
+              <span>Total SKP (Terfilter)</span>
             </div>
             <div>
-              <strong>{rekapStats.jalan} Toko</strong>
-              <span>Program Berjalan</span>
+              <strong style={{ color: "#047857" }}>{rekapStats.jalanAktif} Toko</strong>
+              <span>Sedang Berjalan</span>
             </div>
             <div>
-              <strong>{rekapStats.tidakJalan} Toko</strong>
+              <strong style={{ color: "#5b21b6" }}>
+                {rekapStats.selesai} Toko
+                {rekapStats.segeraKlaim > 0 ? ` (${rekapStats.segeraKlaim} Segera Klaim)` : ""}
+              </strong>
+              <span>Sudah Selesai</span>
+            </div>
+            <div>
+              <strong style={{ color: "#b91c1c" }}>{rekapStats.tidakJalan} Toko</strong>
               <span>Program Tidak Jalan</span>
             </div>
             <div>
@@ -854,13 +1892,35 @@ export function SkpModule({
           </section>
 
           <article className="panel">
-            <div className="panel-top-row">
-              <h2 className="panel-title">Rekap Status Program & Klaim</h2>
+            <div className="panel-top-row" style={{ flexWrap: "wrap", gap: 10 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                <h2 className="panel-title">Rekap Status Program & Klaim</h2>
+                <div className="skp-rekap-quick-pills">
+                  {[
+                    { key: "ALL", label: "Semua" },
+                    { key: "RUNNING_ACTIVE", label: "Sedang Berjalan" },
+                    { key: "COMPLETED", label: "Sudah Selesai" },
+                    { key: "NEEDS_CLAIM", label: "Segera Klaim" },
+                    { key: "Program Tidak Jalan", label: "Tidak Jalan" },
+                  ].map((pill) => (
+                    <button
+                      key={pill.key}
+                      type="button"
+                      className={`skp-quick-filter-pill ${
+                        rekapStatusFilter === pill.key ? "active" : ""
+                      }`}
+                      onClick={() => setRekapStatusFilter(pill.key)}
+                    >
+                      {pill.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
               <div style={{ display: "flex", gap: "8px" }}>
                 <button
                   className="btn-soft-action"
                   onClick={() => {
-                    exportSkpRekapExcel(visibleList);
+                    exportSkpRekapExcel(rekapFilteredList);
                     onToast("Rekap Program SKP Excel berhasil didownload!");
                   }}
                 >
@@ -869,7 +1929,7 @@ export function SkpModule({
                 <button
                   className="btn-soft-action"
                   onClick={() => {
-                    exportSkpRekapPdf(visibleList, cityFilter);
+                    exportSkpRekapPdf(rekapFilteredList, cityFilter);
                     onToast("Rekap Program SKP PDF berhasil didownload!");
                   }}
                 >
@@ -882,9 +1942,9 @@ export function SkpModule({
                 <thead>
                   <tr>
                     <th>Nomor SKP</th>
-                    <th>Toko</th>
-                    <th>Kota</th>
-                    <th>Periode</th>
+                    <th>Toko & Kota</th>
+                    <th>PIC Salesman</th>
+                    <th>Periode & Sisa Hari</th>
                     <th>Status Program</th>
                     <th>Alasan Tidak Jalan</th>
                     <th>Status Klaim</th>
@@ -892,29 +1952,75 @@ export function SkpModule({
                   </tr>
                 </thead>
                 <tbody>
-                  {visibleList.length === 0 ? (
+                  {paginatedRekapList.length === 0 ? (
                     <tr>
                       <td colSpan={8} style={{ textAlign: "center", padding: 24 }} className="muted-text">
-                        Belum ada data rekap program SKP.
+                        Tidak ada data rekap program SKP yang sesuai filter.
                       </td>
                     </tr>
                   ) : (
-                    visibleList.map((s) => (
-                      <tr key={s.id}>
+                    paginatedRekapList.map((s) => {
+                      const lc = getSkpPeriodLifecycle(s);
+                      const rowToneClass =
+                        s.status === "Program Jalan"
+                          ? lc.needsClaimAlert
+                            ? "skp-row-claim-now"
+                            : lc.isEnded
+                            ? "skp-row-completed"
+                            : "skp-row-running"
+                          : "";
+                      return (
+                      <tr key={s.id} className={rowToneClass}>
                         <td><strong>{s.skpNumber}</strong></td>
-                        <td>{s.store}</td>
-                        <td>{s.city}</td>
-                        <td>{s.periodStart} s/d {s.periodEnd}</td>
-                        <td><StatusBadge status={s.status} /></td>
-                        <td className="muted-text">{s.notRunningReason || "—"}</td>
-                        <td>{s.claimStatus}</td>
-                        <td>{s.claimAmount ? currency.format(s.claimAmount) : "—"}</td>
+                        <td>
+                          <strong>{s.store}</strong>
+                          <br />
+                          <small className="muted-text">{s.city}</small>
+                        </td>
+                        <td>
+                          <strong>{s.salesman || "-"}</strong>
+                          <br />
+                          <small className="muted-text">{s.ts}</small>
+                        </td>
+                        <td>
+                          <div className="skp-period-range-text">
+                            {formatIndoDate(s.periodStart)} - {formatIndoDate(s.periodEnd)}
+                          </div>
+                          <span className={`skp-period-pill ${lc.badgeTone}`}>
+                            <Clock size={10} /> {lc.countdownLabel}
+                          </span>
+                        </td>
+                        <td>
+                          <div style={{ display: "flex", alignItems: "center", gap: 5, flexWrap: "wrap" }}>
+                            <StatusBadge status={lc.displayStatus} />
+                            {lc.needsClaimAlert && (
+                              <span className="skp-segera-klaim-tag">Segera Klaim</span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="muted-text">{s.notRunningReason || "-"}</td>
+                        <td>
+                          <strong className={lc.needsClaimAlert ? "skp-claim-urgent-text" : ""}>
+                            {s.claimStatus}
+                          </strong>
+                        </td>
+                        <td>{s.claimAmount ? currency.format(s.claimAmount) : "-"}</td>
                       </tr>
-                    ))
+                      );
+                    })
                   )}
                 </tbody>
               </table>
             </div>
+
+            <TablePagination
+              totalItems={rekapFilteredList.length}
+              currentPage={rekapPage}
+              pageSize={rekapPageSize}
+              onPageChange={setRekapPage}
+              onPageSizeChange={setRekapPageSize}
+              itemLabel="program SKP"
+            />
           </article>
         </>
       )}
@@ -937,73 +2043,106 @@ export function SkpModule({
                   <th>Nama Toko Baru</th>
                   <th>Kota & Auto TS</th>
                   <th>Program & Budget</th>
-                  <th>Diajukan Oleh</th>
+                  <th>PIC Salesman</th>
+                  <th>Periode & Sisa Hari</th>
                   <th>Status</th>
                   <th>Aksi FC</th>
                 </tr>
               </thead>
               <tbody>
-                {additionalRequests.length === 0 ? (
+                {paginatedAdditionalList.length === 0 ? (
                   <tr>
-                    <td colSpan={7} style={{ textAlign: "center", padding: 24 }} className="muted-text">
-                      Belum ada pengajuan tambahan toko baru.
+                    <td colSpan={8} style={{ textAlign: "center", padding: 24 }} className="muted-text">
+                      Belum ada pengajuan tambahan toko baru yang sesuai filter.
                     </td>
                   </tr>
                 ) : (
-                  additionalRequests.map((item) => (
+                  paginatedAdditionalList.map((item) => {
+                    const lc = getSkpPeriodLifecycle(item);
+                    return (
                     <tr key={item.id}>
                       <td><strong>{item.skpNumber}</strong></td>
                       <td><strong>{item.store}</strong></td>
-                      <td>{item.city} → {item.ts}</td>
+                      <td>{item.city} -&gt; {item.ts}</td>
                       <td>{item.program} ({currency.format(item.budgetAmount)})</td>
-                      <td>{item.salesman}</td>
-                      <td><StatusBadge status={item.status} /></td>
                       <td>
-                        {isFcOrAdmin && item.status === "Pengajuan Toko Baru" ? (
-                          <div className="action-buttons-cell">
-                            <button
-                              className="btn-table-action green"
-                              onClick={async () => {
-                                const next = await approveAdditionalStore(item.id, account, true);
-                                setSkpList(next);
-                                onToast(`Toko ${item.store} disetujui & dikirim ke TS untuk TTD!`);
-                              }}
-                            >
-                              Approve → TS
-                            </button>
-                            <button
-                              className="btn-table-action danger"
-                              onClick={async () => {
-                                const next = await approveAdditionalStore(item.id, account, false);
-                                setSkpList(next);
-                                onToast(`Pengajuan ${item.store} ditolak.`);
-                              }}
-                            >
-                              Tolak
-                            </button>
-                          </div>
-                        ) : (
-                          <button
-                            className="btn-table-action outline"
-                            onClick={() => downloadSkpPdf(item)}
-                          >
-                            <Download size={12} /> PDF
-                          </button>
+                        <strong>{item.salesman}</strong>
+                        {item.salesmanCode && (
+                          <>
+                            <br />
+                            <small className="muted-text">{item.salesmanCode}</small>
+                          </>
                         )}
                       </td>
+                      <td>
+                        <div className="skp-period-range-text">
+                          {formatIndoDate(item.periodStart)} - {formatIndoDate(item.periodEnd)}
+                        </div>
+                        <span className={`skp-period-pill ${lc.badgeTone}`}>
+                          <Clock size={10} /> {lc.countdownLabel}
+                        </span>
+                      </td>
+                      <td><StatusBadge status={lc.displayStatus} /></td>
+                      <td>
+                        <div className="action-buttons-cell">
+                          <button
+                            className="btn-table-action outline"
+                            onClick={() => setDetailTarget(item)}
+                          >
+                            <Eye size={12} /> Detail
+                          </button>
+                          {isFcOrAdmin && item.status === "Pengajuan Toko Baru" ? (
+                            <>
+                              <button
+                                className="btn-table-action green"
+                                onClick={async () => {
+                                  const next = await approveAdditionalStore(item.id, account, true);
+                                  setSkpList(next);
+                                  onToast(`Toko ${item.store} disetujui & dikirim ke ${item.ts} untuk TTD!`);
+                                }}
+                              >
+                                <Check size={12} /> Approve -&gt; TS
+                              </button>
+                              <button
+                                className="btn-table-action danger"
+                                onClick={() => void handleRejectAdditionalStore(item)}
+                              >
+                                Tolak
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              className="btn-table-action outline"
+                              onClick={() => downloadSkpPdf(item)}
+                            >
+                              <Download size={12} /> PDF
+                            </button>
+                          )}
+                        </div>
+                      </td>
                     </tr>
-                  ))
+                    );
+                  })
                 )}
               </tbody>
             </table>
           </div>
+
+          <TablePagination
+            totalItems={additionalRequests.length}
+            currentPage={addPage}
+            pageSize={addPageSize}
+            onPageChange={setAddPage}
+            onPageSizeChange={setAddPageSize}
+            itemLabel="pengajuan toko"
+          />
         </article>
       )}
 
       {/* Modal Buat / Upload Excel / Ajukan Toko */}
       {createModalOpen && (
         <div className="modal-backdrop">
-          <div className="modal-card" style={{ maxWidth: 720 }}>
+          <div className="modal-card" style={{ maxWidth: createMode === "excel" ? 800 : 720 }}>
             <div className="modal-head">
               <h3>
                 {createMode === "excel"
@@ -1022,17 +2161,134 @@ export function SkpModule({
             <form onSubmit={handleGenerateSubmit}>
               {createMode === "excel" ? (
                 <div className="input-group">
-                  <label>Upload File Excel (.xlsx / .csv sesuai Template SKP):</label>
+                  {/* Panduan & Contoh Format Kolom Excel */}
+                  <div className="excel-guide-box">
+                    <div className="excel-guide-head">
+                      <div>
+                        <strong>Panduan & Contoh Isi File Excel SKP (.xlsx / .csv)</strong>
+                        <small>
+                          Pastikan baris pertama (header) memakai nama kolom di bawah ini. Nomor SKP dan Mapping Kota ke TS dibuat otomatis.
+                        </small>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn-sku-quick-add"
+                        onClick={() => {
+                          downloadSkpExcelTemplate();
+                          onToast("Template Excel Upload SKP berhasil didownload!");
+                        }}
+                      >
+                        <FileDown size={13} /> Download Template Excel
+                      </button>
+                    </div>
+
+                    <div className="excel-sample-table-wrap">
+                      <table className="excel-sample-table">
+                        <thead>
+                          <tr>
+                            <th>Nama Toko *</th>
+                            <th>Kota *</th>
+                            <th>Jenis Program *</th>
+                            <th>Promo</th>
+                            <th>Nomor TA</th>
+                            <th>Mekanisme</th>
+                            <th>Periode Mulai</th>
+                            <th>Periode Selesai</th>
+                            <th>Nomor Budget *</th>
+                            <th>Nominal Budget *</th>
+                            <th>Salesman</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {EXCEL_SKP_SAMPLE_ROWS.map((row, idx) => (
+                            <tr key={idx}>
+                              <td><strong>{row.store}</strong></td>
+                              <td>{row.city}</td>
+                              <td>{row.programType}</td>
+                              <td>{row.promo}</td>
+                              <td>{row.taNumber}</td>
+                              <td>{row.mechanism}</td>
+                              <td>{row.periodStart}</td>
+                              <td>{row.periodEnd}</td>
+                              <td><code>{row.budgetNumber}</code></td>
+                              <td>{row.budgetAmount}</td>
+                              <td>{row.salesman}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    <ul className="excel-guide-notes">
+                      <li>
+                        <strong>Kolom Wajib (*):</strong> <code>Nama Toko</code>, <code>Kota</code> (otomatis dipetakan ke TS), <code>Jenis Program</code> (Rafraksi / Promo Fund / Visibility / Rebate), <code>Nomor Budget</code>, dan <code>Nominal Budget</code> (isi angka saja tanpa Rp/titik).
+                      </li>
+                      <li>
+                        <strong>Format Tanggal:</strong> <code>YYYY-MM-DD</code> (contoh: <code>2026-10-01</code>) atau format tanggal Excel standar.
+                      </li>
+                      <li>
+                        <strong>Produk SKU:</strong> Pilih melalui daftar centang Master Data di bawah — SKU yang dicentang otomatis masuk ke semua toko dari file Excel.
+                      </li>
+                    </ul>
+                  </div>
+
+                  <label style={{ marginTop: 10 }}>Upload File Excel (.xlsx / .csv sesuai Template SKP):</label>
                   <input type="file" accept=".xlsx,.xls,.csv" onChange={handleExcelFileChange} />
+                  <div className="input-row-dual" style={{ marginTop: 10 }}>
+                    <div className="input-group" style={{ marginBottom: 0 }}>
+                      <label>Batas Maksimal Klaim (untuk semua toko Excel):</label>
+                      <SearchableSelect
+                        value={claimDeadlineMode}
+                        onChange={(v) =>
+                          setClaimDeadlineMode(v as "limited" | "unlimited")
+                        }
+                        placeholder="Pilih aturan batas klaim..."
+                        options={[
+                          {
+                            value: "limited",
+                            label: "Ada Batas Hari Setelah Selesai",
+                          },
+                          {
+                            value: "unlimited",
+                            label: "Tidak Ada Batas Klaim",
+                          },
+                        ]}
+                      />
+                    </div>
+                    <div className="input-group" style={{ marginBottom: 0 }}>
+                      <label>Maks. Hari Klaim:</label>
+                      {claimDeadlineMode === "unlimited" ? (
+                        <input
+                          value="Tidak ada batas waktu klaim"
+                          readOnly
+                          className="readonly-input"
+                        />
+                      ) : (
+                        <input
+                          type="number"
+                          min={1}
+                          max={365}
+                          value={claimDeadlineDays}
+                          onChange={(e) =>
+                            setClaimDeadlineDays(Math.max(1, Number(e.target.value) || 1))
+                          }
+                        />
+                      )}
+                    </div>
+                  </div>
                   {excelRows.length > 0 && (
                     <div className="excel-preview-box">
                       <strong>{excelRows.length} Toko siap digenerate:</strong>
                       <ul>
                         {excelRows.slice(0, 5).map((r, i) => (
                           <li key={i}>
-                            {r.store} ({r.city}) • {r.programType} • {currency.format(r.budgetAmount)}
+                            <strong>{r.store}</strong> ({r.city} -&gt; {resolveTsForCity(r.city).tsName}) •{" "}
+                            {r.programType} • {r.budgetNumber} • {currency.format(r.budgetAmount)}
                           </li>
                         ))}
+                        {excelRows.length > 5 && (
+                          <li className="muted-text">...dan {excelRows.length - 5} toko lainnya.</li>
+                        )}
                       </ul>
                     </div>
                   )}
@@ -1097,8 +2353,12 @@ export function SkpModule({
                     </div>
                     <div className="input-group">
                       <label>Salesman PIC:</label>
-                      {createMode === "tambah-toko" ? (
-                        <input value={account.name} readOnly className="readonly-input" />
+                      {createMode === "tambah-toko" && account.role === "Salesman" ? (
+                        <input
+                          value={`${account.name}${account.code ? ` (${account.code})` : ""}`}
+                          readOnly
+                          className="readonly-input"
+                        />
                       ) : (
                         <SearchableSelect
                           value={salesmanName}
@@ -1154,6 +2414,50 @@ export function SkpModule({
                     </div>
                   </div>
 
+                  <div className="input-row-dual">
+                    <div className="input-group">
+                      <label>Batas Maksimal Klaim:</label>
+                      <SearchableSelect
+                        value={claimDeadlineMode}
+                        onChange={(v) =>
+                          setClaimDeadlineMode(v as "limited" | "unlimited")
+                        }
+                        placeholder="Pilih aturan batas klaim..."
+                        options={[
+                          {
+                            value: "limited",
+                            label: "Ada Batas Hari Setelah Selesai",
+                          },
+                          {
+                            value: "unlimited",
+                            label: "Tidak Ada Batas Klaim",
+                          },
+                        ]}
+                      />
+                    </div>
+                    <div className="input-group">
+                      <label>Maks. Hari Klaim (setelah periode selesai):</label>
+                      {claimDeadlineMode === "unlimited" ? (
+                        <input
+                          value="Tidak ada batas waktu klaim"
+                          readOnly
+                          className="readonly-input"
+                        />
+                      ) : (
+                        <input
+                          type="number"
+                          min={1}
+                          max={365}
+                          value={claimDeadlineDays}
+                          onChange={(e) =>
+                            setClaimDeadlineDays(Math.max(1, Number(e.target.value) || 1))
+                          }
+                          required
+                        />
+                      )}
+                    </div>
+                  </div>
+
                   <div className="input-group">
                     <label>Mekanisme Program:</label>
                     <input
@@ -1165,11 +2469,40 @@ export function SkpModule({
                 </>
               )}
 
-              {/* Multi-Select Master 59 SKUs */}
+              {/* Multi-Select Master SKUs + Tambah SKU Baru Langsung */}
               <div className="input-group">
-                <label>
-                  Pilih Produk SKU dari Master Data ({selectedSkus.length} dipilih dari {masterSkus.length} SKU):
-                </label>
+                <div className="sku-picker-header-row">
+                  <label style={{ margin: 0 }}>
+                    Pilih Produk SKU dari Master Data ({selectedSkus.length} dipilih dari {masterSkus.length} SKU):
+                  </label>
+                  <button
+                    type="button"
+                    className="btn-sku-quick-add"
+                    onClick={() => openQuickSkuModal(skuSearch)}
+                  >
+                    <Plus size={13} /> Tambah SKU Baru
+                  </button>
+                </div>
+
+                {selectedSkus.length > 0 && (
+                  <div className="sku-selected-chips">
+                    {selectedSkus.map((s) => (
+                      <span key={s.skuId} className="sku-selected-chip">
+                        <span>{s.itemName}</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSelectedSkus((prev) => prev.filter((p) => p.skuId !== s.skuId))
+                          }
+                          title={`Hapus pilihan ${s.itemName}`}
+                        >
+                          <X size={11} />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+
                 <input
                   placeholder="Cari nama produk atau barcode SKU..."
                   value={skuSearch}
@@ -1177,22 +2510,35 @@ export function SkpModule({
                   style={{ marginBottom: 8 }}
                 />
                 <div className="sku-picker-box">
-                  {filteredSkus.map((sku) => {
-                    const checked = selectedSkus.some((s) => s.skuId === sku.id);
-                    return (
-                      <label key={sku.id} className={`sku-picker-item ${checked ? "selected" : ""}`}>
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() => toggleSku(sku)}
-                        />
-                        <span>
-                          <strong>{sku.itemName}</strong>{" "}
-                          <small className="muted-text">({sku.barcode})</small>
-                        </span>
-                      </label>
-                    );
-                  })}
+                  {filteredSkus.length === 0 ? (
+                    <div className="sku-picker-empty">
+                      <span>SKU "{skuSearch.trim()}" belum ada di katalog Master Data.</span>
+                      <button
+                        type="button"
+                        className="btn-sku-quick-add"
+                        onClick={() => openQuickSkuModal(skuSearch)}
+                      >
+                        <Plus size={13} /> Tambah "{skuSearch.trim()}" ke Katalog SKU
+                      </button>
+                    </div>
+                  ) : (
+                    filteredSkus.map((sku) => {
+                      const checked = selectedSkus.some((s) => s.skuId === sku.id);
+                      return (
+                        <label key={sku.id} className={`sku-picker-item ${checked ? "selected" : ""}`}>
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleSku(sku)}
+                          />
+                          <span>
+                            <strong>{sku.itemName}</strong>{" "}
+                            <small className="muted-text">({sku.barcode})</small>
+                          </span>
+                        </label>
+                      );
+                    })
+                  )}
                 </div>
               </div>
 
@@ -1217,124 +2563,702 @@ export function SkpModule({
         </div>
       )}
 
-      {/* Modal Detail SKP & Download PDF */}
-      {detailTarget && (
-        <div className="modal-backdrop">
-          <div className="modal-card" style={{ maxWidth: 620 }}>
+      {/* Mini-Modal Tambah SKU Baru ke Master Katalog (tanpa menutup modal SKP) */}
+      {quickSkuModalOpen && (
+        <div
+          className="modal-backdrop"
+          style={{ zIndex: 2350 }}
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !savingQuickSku) {
+              setQuickSkuModalOpen(false);
+            }
+          }}
+        >
+          <div className="modal-card" style={{ maxWidth: 480 }}>
             <div className="modal-head">
-              <h3>Detail SKP: {detailTarget.skpNumber}</h3>
-              <button className="close-btn" onClick={() => setDetailTarget(null)}>
+              <div>
+                <h3 style={{ margin: 0 }}>Tambah Produk SKU Baru</h3>
+                <p className="muted-text" style={{ margin: "3px 0 0", fontSize: 12 }}>
+                  Otomatis tersimpan ke Master Katalog SKU dan langsung bisa dipilih di form SKP ini.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="close-btn"
+                onClick={() => setQuickSkuModalOpen(false)}
+                disabled={savingQuickSku}
+              >
                 <X size={18} />
               </button>
             </div>
-            <div className="detail-kv-grid">
-              <div><small>Nama Toko</small><strong>{detailTarget.store}</strong></div>
-              <div><small>Kota</small><strong>{detailTarget.city}</strong></div>
-              <div><small>Jenis Program</small><strong>{detailTarget.programType} — {detailTarget.program}</strong></div>
-              <div><small>Nomor TA</small><strong>{detailTarget.taNumber || "-"}</strong></div>
-              <div><small>Periode</small><strong>{detailTarget.periodStart} s/d {detailTarget.periodEnd}</strong></div>
-              <div><small>Budget</small><strong>{detailTarget.budgetNumber} ({currency.format(detailTarget.budgetAmount)})</strong></div>
-              <div><small>TS Penanggungjawab</small><strong>{detailTarget.ts}</strong></div>
-              <div><small>Salesman PIC</small><strong>{detailTarget.salesman}</strong></div>
-            </div>
-            {detailTarget.mechanism && (
-              <p className="muted-text" style={{ marginTop: 10 }}>
-                <strong>Mekanisme:</strong> {detailTarget.mechanism}
-              </p>
-            )}
-            <div style={{ marginTop: 12 }}>
-              <strong>Produk SKU ({detailTarget.selectedSkus.length}):</strong>
-              <ul style={{ margin: "6px 0", paddingLeft: 18, fontSize: 13 }}>
-                {detailTarget.selectedSkus.length ? (
-                  detailTarget.selectedSkus.map((s) => (
-                    <li key={s.skuId}>
-                      {s.itemName} <span className="muted-text">({s.barcode})</span>
-                    </li>
-                  ))
-                ) : (
-                  <li className="muted-text">Belum ada SKU dipilih</li>
-                )}
-              </ul>
-            </div>
-            {detailTarget.notRunningReason && (
-              <div
-                style={{
-                  marginTop: 10,
-                  padding: "8px 12px",
-                  borderRadius: 10,
-                  background: "#fef2f2",
-                  border: "1px solid #fecaca",
-                  fontSize: 12.5,
-                  color: "#991b1b",
-                }}
-              >
-                <strong>Alasan Tidak Jalan:</strong> {detailTarget.notRunningReason}
+
+            <form onSubmit={handleSaveQuickSku}>
+              <div className="input-group">
+                <label>Nama Produk SKU (Wajib):</label>
+                <input
+                  placeholder="Contoh: PANADOL EXTRA TABLET 100S"
+                  value={newSkuName}
+                  onChange={(e) => setNewSkuName(e.target.value)}
+                  autoFocus
+                  required
+                />
               </div>
-            )}
-            {detailTarget.signedProofKey && (
-              <div
-                style={{
-                  marginTop: 10,
-                  padding: "10px 12px",
-                  borderRadius: 10,
-                  background: "#eff6ff",
-                  border: "1px solid #bfdbfe",
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 8,
-                }}
-              >
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                  <strong style={{ fontSize: 12.5, color: "#1e40af" }}>
-                    Lampiran Bukti SKP dari Salesman: {detailTarget.signedProofName || "Bukti SKP"}
-                  </strong>
-                  {detailProofUrl && (
-                    <button
-                      type="button"
-                      className="btn-table-action outline"
-                      onClick={() =>
-                        downloadDataUrlFile(
-                          detailProofUrl,
-                          detailTarget.signedProofName || `${detailTarget.skpNumber}_Bukti.pdf`
-                        )
-                      }
-                    >
-                      <Download size={12} /> Unduh Bukti
-                    </button>
-                  )}
-                </div>
-                {detailProofUrl && detailProofUrl.startsWith("data:image/") && (
-                  <img
-                    src={detailProofUrl}
-                    alt="Bukti SKP"
-                    style={{
-                      width: "100%",
-                      maxHeight: 220,
-                      objectFit: "contain",
-                      borderRadius: 8,
-                      background: "#ffffff",
-                    }}
+
+              <div className="input-row-dual">
+                <div className="input-group">
+                  <label>Kode Barcode SKU (Wajib):</label>
+                  <input
+                    placeholder="Contoh: 8992695110206"
+                    value={newSkuBarcode}
+                    onChange={(e) => setNewSkuBarcode(e.target.value)}
+                    required
                   />
-                )}
+                </div>
+                <div className="input-group">
+                  <label>Brand (Opsional):</label>
+                  <input
+                    placeholder="Otomatis dari kata pertama"
+                    value={newSkuBrand}
+                    onChange={(e) => setNewSkuBrand(e.target.value)}
+                  />
+                </div>
               </div>
-            )}
-            <div className="modal-foot">
-              <button className="btn-secondary" onClick={() => setDetailTarget(null)}>
-                Tutup
-              </button>
-              <button
-                className="btn-primary-action"
-                onClick={() => {
-                  downloadSkpPdf(detailTarget);
-                  onToast(`PDF ${detailTarget.skpNumber} didownload!`);
-                }}
-              >
-                <Download size={14} /> Download SKP PDF
-              </button>
-            </div>
+
+              <label className="sku-quick-checkbox">
+                <input
+                  type="checkbox"
+                  checked={autoSelectNewSku}
+                  onChange={(e) => setAutoSelectNewSku(e.target.checked)}
+                />
+                <span>Langsung pilih (centang) produk SKU ini di form SKP</span>
+              </label>
+
+              <div className="modal-foot">
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={() => setQuickSkuModalOpen(false)}
+                  disabled={savingQuickSku}
+                >
+                  Batal
+                </button>
+                <button type="submit" className="btn-primary-action" disabled={savingQuickSku}>
+                  <Plus size={14} /> {savingQuickSku ? "Menyimpan..." : "Simpan ke Katalog SKU"}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}
+
+      {/* Modal Detail SKP & Download PDF */}
+      {detailTarget && (() => {
+        const typeTone = getProgramTypeTone(detailTarget.programType);
+        const totalDays = calcPeriodDays(detailTarget.periodStart, detailTarget.periodEnd);
+        const detailLc = getSkpPeriodLifecycle(detailTarget);
+        return (
+          <div
+            className="modal-backdrop"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setDetailTarget(null);
+            }}
+          >
+            <div className="modal-card skp-detail-modal">
+              {/* Top Header */}
+              <div className="skp-detail-hero">
+                <div className="skp-detail-hero-top">
+                  <div className="skp-detail-badges">
+                    <span
+                      className="skp-type-pill"
+                      style={{
+                        background: typeTone.bg,
+                        color: typeTone.color,
+                        borderColor: typeTone.border,
+                      }}
+                    >
+                      <Tag size={12} /> {detailTarget.programType}
+                    </span>
+                    <StatusBadge status={detailLc.displayStatus} />
+                    {detailLc.needsClaimAlert && (
+                      <span className="skp-segera-klaim-tag">Segera Klaim</span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    className="close-btn"
+                    onClick={() => setDetailTarget(null)}
+                    aria-label="Tutup detail SKP"
+                  >
+                    <X size={18} />
+                  </button>
+                </div>
+
+                <div className="skp-detail-title-row">
+                  <div className="skp-detail-store-icon">
+                    <Store size={20} />
+                  </div>
+                  <div style={{ minWidth: 0 }}>
+                    <h3 className="skp-detail-store-name">{detailTarget.store}</h3>
+                    <div className="skp-detail-meta-line">
+                      <span className="skp-code-chip">{detailTarget.skpNumber}</span>
+                      <span className="skp-meta-dot">•</span>
+                      <span className="skp-meta-loc">
+                        <MapPin size={12} /> {detailTarget.city}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Scrollable Body — tidak pernah memotong isi */}
+              <div className="skp-detail-scroll-body">
+                {/* 3 KPI Highlight Cards */}
+              <div className="skp-detail-kpi-strip">
+                <div className="skp-detail-kpi-card accent-blue">
+                  <div className="skp-detail-kpi-label">
+                    <Banknote size={13} /> Nominal Budget
+                  </div>
+                  <strong className="skp-detail-kpi-value">
+                    {currency.format(detailTarget.budgetAmount)}
+                  </strong>
+                  <span className="skp-detail-kpi-sub">
+                    No. Budget: {detailTarget.budgetNumber || "-"}
+                  </span>
+                </div>
+
+                <div className="skp-detail-kpi-card">
+                  <div className="skp-detail-kpi-label">
+                    <Calendar size={13} /> Periode Program
+                  </div>
+                  <strong className="skp-detail-kpi-value compact">
+                    {formatIndoDate(detailTarget.periodStart)} - {formatIndoDate(detailTarget.periodEnd)}
+                  </strong>
+                  <span className={`skp-period-pill ${detailLc.badgeTone}`} style={{ marginTop: 3, width: "fit-content" }}>
+                    <Clock size={10} /> {detailLc.countdownLabel}
+                  </span>
+                  <span className="skp-detail-kpi-sub">
+                    {totalDays > 0 ? `Durasi ${totalDays} hari kalender` : "Periode aktif"}
+                  </span>
+                </div>
+
+                <div className="skp-detail-kpi-card">
+                  <div className="skp-detail-kpi-label">
+                    <FileText size={13} /> Status Klaim
+                  </div>
+                  <strong className={`skp-detail-kpi-value compact ${detailLc.needsClaimAlert ? "skp-claim-urgent-text" : ""}`}>
+                    {detailTarget.claimStatus === "Sudah"
+                      ? "Sudah Klaim"
+                      : detailLc.isClaimExpired
+                      ? "Batas Klaim Habis"
+                      : detailLc.needsClaimAlert
+                      ? "Belum (Segera Klaim)"
+                      : "Belum Klaim"}
+                  </strong>
+                  <span className="skp-detail-kpi-sub">
+                    {detailTarget.claimAmount
+                      ? `Realisasi: ${currency.format(detailTarget.claimAmount)}`
+                      : detailLc.isClaimExpired
+                      ? `Lewat batas ${detailLc.claimDeadlineDays} hari setelah selesai`
+                      : detailLc.needsClaimAlert
+                      ? detailLc.hasClaimDeadline
+                        ? `Batas klaim: maks. ${detailLc.claimDeadlineDays} hari setelah selesai`
+                        : "Tanpa batas waktu klaim"
+                      : detailTarget.status === "Program Jalan" && !detailLc.isEnded
+                      ? `Dibuka setelah ${formatIndoDate(detailTarget.periodEnd)} (${
+                          detailLc.hasClaimDeadline
+                            ? `maks. ${detailLc.claimDeadlineDays} hr`
+                            : "tanpa batas"
+                        })`
+                      : detailLc.hasClaimDeadline
+                      ? `Aturan batas klaim: ${detailLc.claimDeadlineDays} hari`
+                      : "Aturan klaim: Tanpa batas waktu"}
+                  </span>
+                </div>
+              </div>
+
+              {/* Structured Info Grid */}
+              <div className="skp-detail-info-grid">
+                <div className="skp-detail-info-cell">
+                  <span className="skp-info-label">
+                    <Tag size={12} /> Judul Promo / Program
+                  </span>
+                  <strong>{detailTarget.program || "-"}</strong>
+                </div>
+                <div className="skp-detail-info-cell">
+                  <span className="skp-info-label">
+                    <FileText size={12} /> Nomor TA
+                  </span>
+                  <strong>{detailTarget.taNumber || "-"}</strong>
+                </div>
+                <div className="skp-detail-info-cell">
+                  <span className="skp-info-label">
+                    <UserCheck size={12} /> TS Penanggungjawab
+                  </span>
+                  <strong>{detailTarget.ts || "-"}</strong>
+                  {detailTarget.tsSignature && (
+                    <small className="skp-signed-chip">
+                      <Check size={11} /> TTD: {detailTarget.tsSignature}
+                      {detailTarget.tsSignedAt ? ` (${formatIndoDate(detailTarget.tsSignedAt)})` : ""}
+                    </small>
+                  )}
+                </div>
+                <div className="skp-detail-info-cell">
+                  <span className="skp-info-label">
+                    <User size={12} /> Salesman PIC
+                  </span>
+                  <strong>{detailTarget.salesman || "-"}</strong>
+                </div>
+              </div>
+
+              {/* Mekanisme Box */}
+              <div className="skp-detail-section-box">
+                <div className="skp-detail-section-head">
+                  <span className="skp-detail-section-title">Mekanisme Program</span>
+                </div>
+                <p className="skp-detail-mechanism-text">
+                  {detailTarget.mechanism?.trim()
+                    ? detailTarget.mechanism
+                    : "Belum ada catatan mekanisme program."}
+                </p>
+              </div>
+
+              {/* Produk SKU Table */}
+              <div className="skp-detail-section-box">
+                <div className="skp-detail-section-head">
+                  <span className="skp-detail-section-title">
+                    <Package size={14} /> Daftar Produk SKU
+                  </span>
+                  <span className="skp-sku-count-pill">
+                    {detailTarget.selectedSkus.length} Produk
+                  </span>
+                </div>
+
+                {detailTarget.selectedSkus.length > 0 ? (
+                  <div className="skp-detail-sku-list">
+                    {detailTarget.selectedSkus.map((s, idx) => (
+                      <div key={s.skuId} className="skp-detail-sku-row">
+                        <span className="skp-sku-index">{idx + 1}</span>
+                        <span className="skp-sku-name">{s.itemName}</span>
+                        <code className="skp-sku-barcode">{s.barcode}</code>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="skp-detail-empty-note">Belum ada produk SKU yang dipilih.</div>
+                )}
+              </div>
+
+              {/* Alasan Tidak Jalan */}
+              {detailTarget.notRunningReason && (
+                <div className="skp-detail-alert-box">
+                  <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: 1 }} />
+                  <div>
+                    <strong>Alasan Program Tidak Jalan</strong>
+                    <p>{detailTarget.notRunningReason}</p>
+                  </div>
+                </div>
+              )}
+
+              {/* Lampiran Bukti SKP dari Salesman (Multi-File + Sebelum vs Sesudah Revisi) */}
+              {(getDocProofFiles(detailTarget).length > 0 ||
+                getBeforeProofFiles(detailTarget).length > 0) && (() => {
+                const afterFiles = getDocProofFiles(detailTarget);
+                const beforeFiles = getBeforeProofFiles(detailTarget);
+                const hasBeforeAfter = beforeFiles.length > 0;
+
+                const renderSinglePreview = (
+                  items: Array<{ file: SkpProofFile; resolvedUrl: string | null; blobUrl: string | null }>,
+                  rawList: SkpProofFile[],
+                  idxVal: number,
+                  setIdxVal: (n: number) => void,
+                  compact = false
+                ) => {
+                  const safeIdx = Math.min(idxVal, Math.max(0, rawList.length - 1));
+                  const activeItem = items[safeIdx];
+                  const activeFile = activeItem?.file || rawList[safeIdx];
+                  const resolved = activeItem?.resolvedUrl || null;
+                  const blobUrl = activeItem?.blobUrl || null;
+                  const isImage = Boolean(resolved && resolved.startsWith("data:image/"));
+                  const isPdf = Boolean(
+                    (resolved && resolved.startsWith("data:application/pdf")) ||
+                      (activeFile?.name || "").toLowerCase().endsWith(".pdf")
+                  );
+                  const openInTab = () => {
+                    const targetUrl = blobUrl || resolved;
+                    if (targetUrl) window.open(targetUrl, "_blank", "noopener,noreferrer");
+                  };
+
+                  return (
+                    <div className="skp-proof-viewer-body">
+                      <div className="skp-proof-subbar">
+                        <small className="skp-proof-filename" title={activeFile?.name}>
+                          {activeFile?.name || "Tidak ada file"}
+                        </small>
+                        {resolved && (
+                          <div style={{ display: "flex", gap: 5, flexShrink: 0 }}>
+                            <button
+                              type="button"
+                              className="btn-table-action outline"
+                              onClick={openInTab}
+                            >
+                              <ExternalLink size={12} /> Buka
+                            </button>
+                            <button
+                              type="button"
+                              className="btn-table-action"
+                              onClick={() =>
+                                downloadDataUrlFile(
+                                  resolved,
+                                  activeFile?.name ||
+                                    `${detailTarget.skpNumber}_Bukti.${isPdf ? "pdf" : "jpg"}`
+                                )
+                              }
+                            >
+                              <Download size={12} /> Unduh
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      {rawList.length > 1 && (
+                        <div className="skp-proof-tabs-row">
+                          {rawList.map((f, idx) => (
+                            <button
+                              key={f.id || idx}
+                              type="button"
+                              className={`skp-proof-tab-btn ${idx === safeIdx ? "active" : ""}`}
+                              onClick={() => setIdxVal(idx)}
+                              title={f.name}
+                            >
+                              <span>{idx + 1}.</span> {f.name}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+
+                      {detailProofLoading ? (
+                        <div className="skp-detail-empty-note">Memuat pratinjau lampiran bukti...</div>
+                      ) : rawList.length === 0 ? (
+                        <div className="skp-detail-empty-note">Tidak ada file pada versi ini.</div>
+                      ) : resolved ? (
+                        isImage ? (
+                          <img
+                            src={resolved}
+                            alt={activeFile?.name || "Bukti SKP"}
+                            className={`skp-detail-proof-img ${compact ? "compact" : ""}`}
+                            onClick={openInTab}
+                            title="Klik untuk membuka gambar ukuran penuh"
+                            style={{ cursor: "zoom-in" }}
+                          />
+                        ) : isPdf && blobUrl ? (
+                          <iframe
+                            src={blobUrl}
+                            title={activeFile?.name || "Pratinjau PDF Bukti SKP"}
+                            className={`skp-detail-proof-pdf ${compact ? "compact" : ""}`}
+                          />
+                        ) : (
+                          <div className="skp-detail-proof-fallback">
+                            File siap dibuka atau diunduh melalui tombol di atas.
+                          </div>
+                        )
+                      ) : (
+                        <div className="skp-detail-proof-missing">
+                          File sebelumnya hanya tersimpan lokal di browser pengunggah (sebelum sinkronisasi cloud).
+                        </div>
+                      )}
+                    </div>
+                  );
+                };
+
+                return (
+                  <div className="skp-detail-proof-box">
+                    <div className="skp-detail-proof-head">
+                      <div>
+                        <strong>
+                          <Paperclip size={13} style={{ verticalAlign: "-2px", marginRight: 4 }} />
+                          Lampiran Bukti SKP dari Salesman
+                        </strong>
+                        <small>
+                          {hasBeforeAfter
+                            ? `Terbaru: ${afterFiles.length} file • Sebelum Revisi: ${beforeFiles.length} file`
+                            : `${afterFiles.length} file terlampir`}
+                        </small>
+                      </div>
+
+                      {hasBeforeAfter && (
+                        <div className="skp-ba-toggle-group">
+                          <button
+                            type="button"
+                            className={`skp-ba-toggle-btn ${detailProofViewMode === "after" ? "active" : ""}`}
+                            onClick={() => setDetailProofViewMode("after")}
+                          >
+                            Sesudah ({afterFiles.length})
+                          </button>
+                          <button
+                            type="button"
+                            className={`skp-ba-toggle-btn ${detailProofViewMode === "before" ? "active" : ""}`}
+                            onClick={() => setDetailProofViewMode("before")}
+                          >
+                            Sebelum ({beforeFiles.length})
+                          </button>
+                          <button
+                            type="button"
+                            className={`skp-ba-toggle-btn ${detailProofViewMode === "compare" ? "active" : ""}`}
+                            onClick={() => setDetailProofViewMode("compare")}
+                          >
+                            Bandingkan
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    {detailProofViewMode === "compare" && hasBeforeAfter ? (
+                      <div className="skp-ba-compare-grid">
+                        <div className="skp-ba-col before">
+                          <div className="skp-ba-col-label before">
+                            Sebelum Revisi ({beforeFiles.length})
+                          </div>
+                          {renderSinglePreview(
+                            detailBeforeProofItems,
+                            beforeFiles,
+                            activeBeforeProofIdx,
+                            setActiveBeforeProofIdx,
+                            true
+                          )}
+                        </div>
+                        <div className="skp-ba-col after">
+                          <div className="skp-ba-col-label after">
+                            Sesudah Revisi ({afterFiles.length})
+                          </div>
+                          {renderSinglePreview(
+                            detailProofItems,
+                            afterFiles,
+                            activeDetailProofIdx,
+                            setActiveDetailProofIdx,
+                            true
+                          )}
+                        </div>
+                      </div>
+                    ) : detailProofViewMode === "before" && hasBeforeAfter ? (
+                      renderSinglePreview(
+                        detailBeforeProofItems,
+                        beforeFiles,
+                        activeBeforeProofIdx,
+                        setActiveBeforeProofIdx,
+                        false
+                      )
+                    ) : (
+                      renderSinglePreview(
+                        detailProofItems,
+                        afterFiles,
+                        activeDetailProofIdx,
+                        setActiveDetailProofIdx,
+                        false
+                      )
+                    )}
+                  </div>
+                );
+              })()}
+
+              {/* Riwayat Revisi SKP */}
+              <div className="skp-detail-section-box">
+                <div className="skp-detail-section-head">
+                  <span className="skp-detail-section-title">
+                    <History size={14} /> Riwayat Revisi & Catatan
+                  </span>
+                  <span className="skp-sku-count-pill">
+                    {detailTarget.revisionHistory?.length || 0} Catatan
+                  </span>
+                </div>
+
+                {detailTarget.revisionHistory && detailTarget.revisionHistory.length > 0 ? (
+                  <div className="skp-revision-timeline">
+                    {[...detailTarget.revisionHistory].reverse().map((rev, idx, arr) => {
+                      const isReturn =
+                        rev.stage === "TS_TO_FC" || rev.stage === "FC_TO_SALESMAN";
+                      const findArchivedOrCurrentFile = (ref: { id: string; key: string; name: string }): SkpProofFile => {
+                        const allPool = [
+                          ...getDocProofFiles(detailTarget),
+                          ...(detailTarget.archivedProofFiles || []),
+                        ];
+                        return (
+                          allPool.find((f) => f.key === ref.key || f.id === ref.id) || {
+                            id: ref.id,
+                            key: ref.key,
+                            name: ref.name,
+                          }
+                        );
+                      };
+                      return (
+                        <div
+                          key={rev.id}
+                          className={`skp-revision-item ${isReturn ? "return" : "resubmit"}`}
+                        >
+                          <div className="skp-revision-item-top">
+                            <span className={`skp-revision-stage-pill ${isReturn ? "return" : "resubmit"}`}>
+                              #{arr.length - idx} • {rev.stageLabel}
+                            </span>
+                            <span className="skp-revision-time">{formatIndoDateTime(rev.at)}</span>
+                          </div>
+                          <div className="skp-revision-actor">
+                            Oleh: <strong>{rev.actorName}</strong> ({rev.actorRole})
+                            {rev.fromStatus && rev.toStatus ? (
+                              <span className="muted-text">
+                                {" "}• {rev.fromStatus} -&gt; {rev.toStatus}
+                              </span>
+                            ) : null}
+                          </div>
+                          <p className="skp-revision-note">{rev.note}</p>
+
+                          {/* Perbandingan Sebelum -> Sesudah Data SKP (Revisi TS -> FC) */}
+                          {rev.fieldChanges && rev.fieldChanges.length > 0 && (
+                            <div className="skp-rev-diff-box">
+                              <div className="skp-rev-diff-title">Perubahan Data (Sebelum -&gt; Sesudah)</div>
+                              {rev.fieldChanges.map((chg, cIdx) => (
+                                <div key={cIdx} className="skp-rev-diff-row">
+                                  <span className="skp-rev-diff-field">{chg.field}</span>
+                                  <div className="skp-rev-diff-vals">
+                                    <span className="skp-diff-before">{chg.before}</span>
+                                    <span className="skp-diff-arrow">-&gt;</span>
+                                    <span className="skp-diff-after">{chg.after}</span>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+
+                          {/* Perbandingan Sebelum -> Sesudah File Lampiran (Revisi FC -> Salesman) */}
+                          {rev.stage === "SALESMAN_RESUBMIT" &&
+                            ((rev.beforeFiles && rev.beforeFiles.length > 0) ||
+                              (rev.afterFiles && rev.afterFiles.length > 0)) && (
+                              <div className="skp-rev-files-compare">
+                                <div className="skp-rev-files-col before">
+                                  <span className="skp-rev-files-heading before">
+                                    Sebelum ({rev.beforeFiles?.length || 0})
+                                  </span>
+                                  {rev.beforeFiles && rev.beforeFiles.length > 0 ? (
+                                    rev.beforeFiles.map((bf, bIdx) => (
+                                      <button
+                                        key={bf.id || bIdx}
+                                        type="button"
+                                        className="skp-rev-file-chip"
+                                        onClick={() =>
+                                          void openProofFilePreview(findArchivedOrCurrentFile(bf))
+                                        }
+                                        title={`Lihat file sebelum revisi: ${bf.name}`}
+                                      >
+                                        <Paperclip size={11} />
+                                        <span>{bf.name}</span>
+                                        <ExternalLink size={10} />
+                                      </button>
+                                    ))
+                                  ) : (
+                                    <small className="muted-text">Tidak ada lampiran</small>
+                                  )}
+                                </div>
+                                <div className="skp-rev-files-col after">
+                                  <span className="skp-rev-files-heading after">
+                                    Sesudah ({rev.afterFiles?.length || 0})
+                                  </span>
+                                  {rev.afterFiles && rev.afterFiles.length > 0 ? (
+                                    rev.afterFiles.map((af, aIdx) => (
+                                      <button
+                                        key={af.id || aIdx}
+                                        type="button"
+                                        className="skp-rev-file-chip after"
+                                        onClick={() =>
+                                          void openProofFilePreview(findArchivedOrCurrentFile(af))
+                                        }
+                                        title={`Lihat file sesudah revisi: ${af.name}`}
+                                      >
+                                        <Paperclip size={11} />
+                                        <span>{af.name}</span>
+                                        <ExternalLink size={10} />
+                                      </button>
+                                    ))
+                                  ) : (
+                                    <small className="muted-text">Tidak ada lampiran</small>
+                                  )}
+                                </div>
+                              </div>
+                            )}
+
+                          {/* Lampiran yang direview saat FC meminta revisi */}
+                          {rev.stage === "FC_TO_SALESMAN" &&
+                            rev.beforeFiles &&
+                            rev.beforeFiles.length > 0 && (
+                              <div className="skp-rev-reviewed-row">
+                                <small className="muted-text">File saat direview FC:</small>
+                                {rev.beforeFiles.map((bf, bIdx) => (
+                                  <button
+                                    key={bf.id || bIdx}
+                                    type="button"
+                                    className="skp-rev-file-chip"
+                                    onClick={() =>
+                                      void openProofFilePreview(findArchivedOrCurrentFile(bf))
+                                    }
+                                    title={`Buka ${bf.name}`}
+                                  >
+                                    <Paperclip size={11} />
+                                    <span>{bf.name}</span>
+                                    <ExternalLink size={10} />
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="skp-detail-empty-note">
+                    Belum ada riwayat revisi pada dokumen SKP ini.
+                  </div>
+                )}
+              </div>
+              </div>
+
+              {/* Footer */}
+              <div className="modal-foot skp-detail-footer">
+                <div>
+                  {isFcOrAdmin && (
+                    <button
+                      type="button"
+                      className="btn-soft-action"
+                      onClick={() => {
+                        const target = detailTarget;
+                        setDetailTarget(null);
+                        openEditSkpModal(target);
+                      }}
+                    >
+                      <Edit2 size={14} /> Edit SKP
+                    </button>
+                  )}
+                </div>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={() => setDetailTarget(null)}
+                  >
+                    Tutup
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-primary-action"
+                    onClick={() => {
+                      downloadSkpPdf(detailTarget);
+                      onToast(`PDF ${detailTarget.skpNumber} didownload!`);
+                    }}
+                  >
+                    <Download size={14} /> Download SKP PDF
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Modal TTD Digital TS */}
       {tsSignTarget && (
@@ -1379,54 +3303,260 @@ export function SkpModule({
         </div>
       )}
 
-      {/* Modal Salesman Lapor Jalan / Tidak Jalan */}
-      {reportTarget && (
-        <div className="modal-backdrop">
-          <div className="modal-card">
+      {/* Modal Catatan Revisi (TS -> FC atau FC -> Salesman) */}
+      {revisionModalTarget && (
+        <div
+          className="modal-backdrop"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !submittingRevision) {
+              setRevisionModalTarget(null);
+            }
+          }}
+        >
+          <div className="modal-card" style={{ maxWidth: 520 }}>
             <div className="modal-head">
-              <h3>
-                {reportTarget.mode === "running"
-                  ? "Lapor Program Jalan"
-                  : "Lapor Program Tidak Jalan"}
-              </h3>
-              <button className="close-btn" onClick={() => setReportTarget(null)}>
+              <div>
+                <h3 style={{ margin: 0 }}>
+                  {revisionModalTarget.direction === "ts_to_fc"
+                    ? "Kirim Revisi SKP ke FC"
+                    : "Kirim Revisi Laporan ke Salesman"}
+                </h3>
+                <p className="muted-text" style={{ margin: "3px 0 0", fontSize: 12 }}>
+                  {revisionModalTarget.doc.skpNumber} • {revisionModalTarget.doc.store} ({revisionModalTarget.doc.city})
+                </p>
+              </div>
+              <button
+                type="button"
+                className="close-btn"
+                onClick={() => setRevisionModalTarget(null)}
+                disabled={submittingRevision}
+              >
                 <X size={18} />
               </button>
             </div>
 
-            <div className="input-group">
-              <label>Upload File SKP yang Sudah TTD (Opsional / Bukti):</label>
-              <input type="file" accept="image/*,.pdf" onChange={handleProofUpload} />
-              {proofFile && <small className="text-green">Terlampir: {proofFile.name}</small>}
-            </div>
+            <form onSubmit={handleSubmitRevision}>
+              <div className="skp-revision-modal-info">
+                {revisionModalTarget.direction === "ts_to_fc"
+                  ? "Dokumen SKP akan dikembalikan ke FC dengan status \"Revisi dari TS\". Catatan ini akan tersimpan permanen di Riwayat Revisi dokumen SKP."
+                  : "Laporan pelaksanaan akan dikembalikan ke Salesman agar diperbaiki dan dikirim ulang. Catatan ini akan tersimpan di Riwayat Revisi dokumen SKP."}
+              </div>
 
-            {reportTarget.mode === "not_running" && (
               <div className="input-group">
-                <label>Alasan Program Tidak Jalan (Wajib):</label>
+                <label>Catatan Revisi (Wajib):</label>
                 <textarea
                   rows={4}
-                  placeholder="Contoh: Toko menolak display karena keterbatasan ruang gondola..."
-                  value={notRunningReason}
-                  onChange={(e) => setNotRunningReason(e.target.value)}
+                  placeholder={
+                    revisionModalTarget.direction === "ts_to_fc"
+                      ? "Contoh: Nominal budget tidak sesuai memo, mohon ubah ke Rp 7.500.000 dan tambahkan SKU Panadol Extra."
+                      : "Contoh: Foto bukti SKP TTD kurang jelas / terpotong, mohon upload ulang dengan pencahayaan lebih jelas."
+                  }
+                  value={revisionNoteInput}
+                  onChange={(e) => setRevisionNoteInput(e.target.value)}
+                  autoFocus
                   required
                 />
               </div>
-            )}
 
-            <div className="modal-foot">
-              <button className="btn-secondary" onClick={() => setReportTarget(null)}>
-                Batal
-              </button>
-              <button
-                className={`btn-primary-action ${reportTarget.mode === "not_running" ? "danger" : ""}`}
-                onClick={() => void handleSubmitReport()}
-              >
-                Kirim ke FC untuk Verifikasi
-              </button>
-            </div>
+              <div className="modal-foot">
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={() => setRevisionModalTarget(null)}
+                  disabled={submittingRevision}
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  className="btn-primary-action danger"
+                  disabled={submittingRevision}
+                >
+                  <RotateCcw size={14} />{" "}
+                  {submittingRevision ? "Mengirim..." : "Kirim Catatan Revisi"}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}
+
+      {/* Modal Salesman Lapor Jalan / Tidak Jalan (Multi-File + Tanggapan Revisi FC) */}
+      {reportTarget && (() => {
+        const revHistory = reportTarget.doc.revisionHistory || [];
+        const latestRev = revHistory[revHistory.length - 1];
+        const isRespondingToFcRevision = Boolean(
+          latestRev && latestRev.stage === "FC_TO_SALESMAN"
+        );
+        return (
+          <div
+            className="modal-backdrop"
+            onClick={(e) => {
+              if (e.target === e.currentTarget && !submittingReport) {
+                setReportTarget(null);
+              }
+            }}
+          >
+            <div className="modal-card" style={{ maxWidth: 580 }}>
+              <div className="modal-head">
+                <div>
+                  <h3 style={{ margin: 0 }}>
+                    {reportTarget.mode === "running"
+                      ? isRespondingToFcRevision
+                        ? "Kirim Ulang Laporan Program Jalan"
+                        : "Lapor Program Jalan"
+                      : isRespondingToFcRevision
+                      ? "Kirim Ulang Laporan Program Tidak Jalan"
+                      : "Lapor Program Tidak Jalan"}
+                  </h3>
+                  <p className="muted-text" style={{ margin: "3px 0 0", fontSize: 12 }}>
+                    {reportTarget.doc.skpNumber} • {reportTarget.doc.store} ({reportTarget.doc.city})
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="close-btn"
+                  onClick={() => setReportTarget(null)}
+                  disabled={submittingReport}
+                >
+                  <X size={18} />
+                </button>
+              </div>
+
+              {/* Banner Catatan Revisi dari FC jika dikembalikan untuk revisi */}
+              {isRespondingToFcRevision && latestRev && (
+                <div className="skp-fc-rev-banner">
+                  <div className="skp-fc-rev-banner-head">
+                    <AlertTriangle size={15} />
+                    <strong>Catatan Revisi dari FC ({latestRev.actorName})</strong>
+                    <span>{formatIndoDateTime(latestRev.at)}</span>
+                  </div>
+                  <p className="skp-fc-rev-banner-note">"{latestRev.note}"</p>
+                  <small>
+                    Anda dapat melihat atau menghapus file sebelumnya di bawah, menambah file baru, atau tetap memakai file lama jika dokumen sebenarnya sudah benar.
+                  </small>
+                </div>
+              )}
+
+              {/* Upload Multiple File Bukti + Daftar File Terlampir */}
+              <div className="input-group">
+                <label>
+                  Lampiran File SKP / Bukti ({reportProofFiles.length} file terpilih - bisa pilih lebih dari 1, Foto / PDF maks. 6 MB per file):
+                </label>
+                <label className="skp-multi-upload-dropzone">
+                  <Upload size={16} />
+                  <span>
+                    <strong>Klik untuk pilih / tambah file</strong> (bisa pilih beberapa Foto atau PDF sekaligus)
+                  </span>
+                  <input
+                    type="file"
+                    multiple
+                    accept="image/*,.pdf"
+                    onChange={handleProofUpload}
+                    style={{ display: "none" }}
+                  />
+                </label>
+
+                {reportProofFiles.length > 0 && (
+                  <div className="skp-report-file-list">
+                    {reportProofFiles.map((f, idx) => {
+                      const isImg = Boolean(f.dataUrl && f.dataUrl.startsWith("data:image/"));
+                      return (
+                        <div key={f.id || idx} className="skp-report-file-row">
+                          <div className="skp-report-file-thumb">
+                            {isImg && f.dataUrl ? (
+                              <img src={f.dataUrl} alt={f.name} />
+                            ) : (
+                              <FileText size={18} />
+                            )}
+                          </div>
+                          <div className="skp-report-file-info">
+                            <strong title={f.name}>{f.name}</strong>
+                            <span
+                              className={`skp-file-origin-tag ${
+                                f.isExisting ? "existing" : "new"
+                              }`}
+                            >
+                              {f.isExisting ? "File Sebelumnya" : "File Baru"}
+                            </span>
+                          </div>
+                          <div className="skp-report-file-actions">
+                            <button
+                              type="button"
+                              className="btn-table-action outline"
+                              onClick={() => void openProofFilePreview(f)}
+                              title="Lihat isi file di tab baru"
+                            >
+                              <ExternalLink size={12} /> Lihat
+                            </button>
+                            <button
+                              type="button"
+                              className="btn-table-action danger"
+                              onClick={() => handleRemoveReportProofFile(f.id)}
+                              title="Hapus file ini dari daftar lampiran"
+                            >
+                              <Trash2 size={12} /> Hapus
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {reportTarget.mode === "not_running" && (
+                <div className="input-group">
+                  <label>Alasan Program Tidak Jalan (Wajib):</label>
+                  <textarea
+                    rows={3}
+                    placeholder="Contoh: Toko menolak display karena keterbatasan ruang gondola..."
+                    value={notRunningReason}
+                    onChange={(e) => setNotRunningReason(e.target.value)}
+                    required
+                  />
+                </div>
+              )}
+
+              {isRespondingToFcRevision && (
+                <div className="input-group">
+                  <label>Tanggapan / Alasan Balasan Revisi ke FC (Wajib):</label>
+                  <textarea
+                    rows={3}
+                    placeholder="Contoh: File sudah diganti dengan versi terbaru / Dokumen lama sebenarnya sudah benar sesuai TTD toko, mohon dicek kembali..."
+                    value={revisionResponseInput}
+                    onChange={(e) => setRevisionResponseInput(e.target.value)}
+                    required
+                  />
+                </div>
+              )}
+
+              <div className="modal-foot">
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={() => setReportTarget(null)}
+                  disabled={submittingReport}
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  className={`btn-primary-action ${reportTarget.mode === "not_running" ? "danger" : ""}`}
+                  onClick={() => void handleSubmitReport()}
+                  disabled={submittingReport}
+                >
+                  {submittingReport
+                    ? "Mengirim..."
+                    : isRespondingToFcRevision
+                    ? "Kirim Ulang & Tanggapan ke FC"
+                    : "Kirim ke FC untuk Verifikasi"}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Modal Update Status Klaim Salesman */}
       {claimTarget && (

@@ -44,12 +44,6 @@ export const navigation: NavigationGroup[] = [
         description: "Dokumentasi display toko, foto rak, dan status klaim",
         subItems: ["Monitoring Display", "Galeri Foto", "Status Klaim"],
       },
-      {
-        key: "sellout",
-        label: "Data Sell Out",
-        description: "Kompilasi dan validasi data penjualan per area",
-        subItems: ["Kompilasi Area", "Validasi Duplikasi"],
-      },
     ],
   },
   {

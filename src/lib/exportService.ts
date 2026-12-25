@@ -1117,8 +1117,9 @@ export function generateLeaveLetterPdfBlob(req: LeaveRequest): Blob {
 
 export function downloadLeaveLetterPdf(req: LeaveRequest) {
   const blob = generateLeaveLetterPdfBlob(req);
-  const safeName = req.employee.replace(/[^a-zA-Z0-9]+/g, "_");
-  triggerDownload(blob, `${req.typeLabel.replace(/\s+/g, "_")}_${req.role}_${safeName}_${req.id}.pdf`);
+  const safeType = sanitizeZipSegment(req.typeLabel, "Dokumen");
+  const safeName = sanitizeZipSegment(req.employee, "User");
+  triggerDownload(blob, `${safeType}_${req.role}_${safeName}_${req.id}.pdf`);
 }
 
 export function exportAdjustmentsExcel(requests: LeaveRequest[]) {
@@ -1228,123 +1229,364 @@ export async function downloadDocumentsZip(requests: LeaveRequest[]) {
 // =========================================================================
 // 3. SKP OTOMATIS: PDF, ZIP, TEMPLATE EXCEL, PARSER, REKAP EXCEL/PDF
 // =========================================================================
-export function generateSkpPdfBlob(skp: SkpDocument): Blob {
-  const doc = new jsPDF();
+const FULL_MONTHS_ID = [
+  "Januari",
+  "Februari",
+  "Maret",
+  "April",
+  "Mei",
+  "Juni",
+  "Juli",
+  "Agustus",
+  "September",
+  "Oktober",
+  "November",
+  "Desember",
+];
 
-  let y = drawPdfKpiStrip(
-    doc,
-    [
-      { label: "Nomor SKP", value: skp.skpNumber, accent: PDF_THEME.brandBlue },
-      { label: "Jenis Program", value: skp.programType, accent: PDF_THEME.skyAccent },
-      { label: "Nominal Budget", value: currency.format(skp.budgetAmount), accent: PDF_THEME.emerald },
-      { label: "Status SKP", value: skp.status, accent: PDF_THEME.amber },
-    ],
-    PDF_MARGIN.top - 1
+function formatFormalSkpDate(iso?: string): string {
+  if (!iso) return "";
+  const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return iso;
+  const [, y, mo, d] = m;
+  const idx = Math.max(0, Math.min(11, Number(mo) - 1));
+  return `${Number(d)} ${FULL_MONTHS_ID[idx]} ${y}`;
+}
+
+function formatFormalSkpPeriod(startIso?: string, endIso?: string): string {
+  if (!startIso && !endIso) return "-";
+  const ms = (startIso || "").match(/^(\d{4})-(\d{2})-(\d{2})/);
+  const me = (endIso || "").match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (ms && me) {
+    const [, sy, sm, sd] = ms;
+    const [, ey, em, ed] = me;
+    const sMon = FULL_MONTHS_ID[Math.max(0, Math.min(11, Number(sm) - 1))];
+    const eMon = FULL_MONTHS_ID[Math.max(0, Math.min(11, Number(em) - 1))];
+    if (sy === ey && sm === em) {
+      return `${Number(sd)} - ${Number(ed)} ${eMon} ${ey}`;
+    }
+    if (sy === ey) {
+      return `${Number(sd)} ${sMon} - ${Number(ed)} ${eMon} ${ey}`;
+    }
+    return `${Number(sd)} ${sMon} ${sy} - ${Number(ed)} ${eMon} ${ey}`;
+  }
+  return `${startIso || "-"} - ${endIso || "-"}`;
+}
+
+function inferPrimaryBrandLabel(skp: SkpDocument): string {
+  const brands = Array.from(
+    new Set(
+      skp.selectedSkus
+        .map((s) => (s.itemName || "").trim().split(/\s+/)[0] || "")
+        .filter(Boolean)
+        .map((b) => b.charAt(0).toUpperCase() + b.slice(1).toLowerCase())
+    )
   );
+  if (brands.length === 1) return brands[0];
+  if (brands.length === 2) return `${brands[0]} & ${brands[1]}`;
+  return "";
+}
 
-  y = drawPdfSectionHeading(doc, "Informasi Program & Toko", y);
+function drawHaleonFormalLogo(doc: jsPDF, rightX: number, baselineY: number) {
+  const gray: [number, number, number] = [110, 113, 117];
+  const neonGreen: [number, number, number] = [48, 230, 57];
 
-  autoTable(doc, {
-    ...DEFAULT_TABLE_STYLES,
-    startY: y,
-    theme: "grid",
-    head: [["Field SKP", "Detail Program"]],
-    body: [
-      ["Nomor SKP", skp.skpNumber],
-      ["Nama Toko", skp.store],
-      ["Nama Kota", skp.city],
-      ["Jenis Program", skp.programType],
-      ["Judul Promo", skp.program],
-      ["Nomor TA", skp.taNumber || "-"],
-      ["Mekanisme", skp.mechanism || "-"],
-      ["Periode Program", `${skp.periodStart} s/d ${skp.periodEnd}`],
-      ["Nomor Budget", skp.budgetNumber],
-      ["Nominal Budget", currency.format(skp.budgetAmount)],
-      ["Territory Sales (TS)", skp.ts],
-      ["Salesman PIC", skp.salesman],
-      ["Status Dokumen", skp.status],
-    ],
-    columnStyles: {
-      0: {
-        cellWidth: 54,
-        fontStyle: "bold",
-        fillColor: PDF_THEME.bgLabel,
-        textColor: PDF_THEME.navy,
-      },
-      1: {
-        fillColor: PDF_THEME.white,
-        textColor: PDF_THEME.slateDark,
-      },
-    },
-    alternateRowStyles: {},
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(24);
+  const wHal = doc.getTextWidth("HAL");
+  const wOn = doc.getTextWidth("ON");
+  const eWidth = 5.4;
+  const eGap = 1.25;
+  const totalW = wHal + eGap + eWidth + eGap + wOn;
+  const startX = rightX - totalW;
+
+  // "HAL"
+  doc.setTextColor(...gray);
+  doc.text("HAL", startX, baselineY);
+
+  // Iconic Haleon 3-bar neon green "E"
+  const eX = startX + wHal + eGap;
+  const barH = 1.25;
+  doc.setFillColor(...neonGreen);
+  doc.rect(eX, baselineY - 6.05, eWidth, barH, "F");
+  doc.rect(eX, baselineY - 3.65, eWidth, barH, "F");
+  doc.rect(eX, baselineY - 1.25, eWidth, barH, "F");
+
+  // "ON"
+  doc.setTextColor(...gray);
+  doc.text("ON", eX + eWidth + eGap, baselineY);
+
+  // Subtitle: "For Health. With Humanity."
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(8.5);
+  doc.setTextColor(125, 128, 132);
+  doc.text("For Health. With Humanity.", startX + totalW / 2, baselineY + 4.8, {
+    align: "center",
+  });
+}
+
+function drawVectorCheckmark(doc: jsPDF, x: number, y: number) {
+  doc.setDrawColor(20, 20, 20);
+  doc.setLineWidth(0.42);
+  doc.line(x, y - 1.2, x + 1.0, y - 0.1);
+  doc.line(x + 1.0, y - 0.1, x + 3.0, y - 2.6);
+}
+
+function applyFormalLetterFooter(doc: jsPDF) {
+  const pageCount = doc.getNumberOfPages();
+  const pageW = doc.internal.pageSize.getWidth();
+  const pageH = doc.internal.pageSize.getHeight();
+  const year = new Date().getFullYear();
+
+  for (let p = 1; p <= pageCount; p += 1) {
+    doc.setPage(p);
+    doc.setDrawColor(226, 232, 240);
+    doc.setLineWidth(0.25);
+    doc.line(22, pageH - 13, pageW - 22, pageH - 13);
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(7.5);
+    doc.setTextColor(148, 163, 184);
+    doc.text(`© ${year} daysheet.id`, 22, pageH - 8.5);
+    doc.text(`Halaman ${p} dari ${pageCount}`, pageW - 22, pageH - 8.5, { align: "right" });
+  }
+}
+
+export function generateSkpPdfBlob(skp: SkpDocument): Blob {
+  const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
+  const pageW = doc.internal.pageSize.getWidth();
+  const pageH = doc.internal.pageSize.getHeight();
+  const marginL = 22;
+  const marginR = 22;
+  const rightX = pageW - marginR;
+  const contentW = pageW - marginL - marginR;
+
+  // 1. Logo Resmi HALEON (kanan atas)
+  drawHaleonFormalLogo(doc, rightX, 20);
+
+  // 2. Nomor SKP (italic, rata kanan)
+  doc.setFont("helvetica", "italic");
+  doc.setFontSize(10);
+  doc.setTextColor(17, 24, 39);
+  doc.text(`No SKP : ${skp.skpNumber}`, rightX, 34, { align: "right" });
+
+  // 3. Tujuan Surat
+  let y = 44;
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(10.5);
+  doc.setTextColor(17, 24, 39);
+  doc.text("Kepada Manajemen", marginL, y);
+
+  y += 6.5;
+  doc.setFont("helvetica", "bold");
+  doc.text((skp.store || "-").toUpperCase(), marginL, y);
+
+  y += 6.5;
+  doc.setFont("helvetica", "normal");
+  doc.text("Di tempat", marginL, y);
+
+  // 4. Perihal Surat
+  y += 9;
+  const primaryBrand = inferPrimaryBrandLabel(skp);
+  const subjectDetail = primaryBrand
+    ? `${skp.programType} ${primaryBrand}`
+    : skp.programType;
+  const halPrefix = "Hal : ";
+  doc.setFont("helvetica", "normal");
+  doc.text(halPrefix, marginL, y);
+  const halPrefixW = doc.getTextWidth(halPrefix);
+  doc.setFont("helvetica", "bold");
+  doc.text(`Surat Kerjasama Promosi (SKP) ${subjectDetail}`, marginL + halPrefixW, y);
+
+  // 5. Salam & Paragraf Pembuka
+  y += 9;
+  doc.setFont("helvetica", "normal");
+  doc.text("Dengan Hormat,", marginL, y);
+
+  y += 8;
+  const introProduct = primaryBrand || skp.program || skp.programType;
+  const introLines = doc.splitTextToSize(
+    `Dengan ini kami mengajukan support promo ${introProduct} dengan mekanisme promo sbb:`,
+    contentW
+  );
+  doc.text(introLines, marginL, y);
+  y += introLines.length * 5.2 + 3.5;
+
+  // 6. Daftar Poin Checklist Mekanisme Program
+  const checkX = marginL + 7;
+  const labelX = marginL + 14;
+  const colonX = marginL + 46;
+  const valueX = marginL + 49;
+  const valueMaxW = rightX - valueX;
+
+  const detailItems: Array<{ label: string; value: string; boldItalic?: boolean }> = [
+    { label: "Promo", value: skp.program || skp.programType },
+    { label: "Nomor TA", value: skp.taNumber || "-" },
+    { label: "Mekanisme", value: skp.mechanism || "-", boldItalic: true },
+    { label: "Periode", value: formatFormalSkpPeriod(skp.periodStart, skp.periodEnd) },
+    { label: "Product SKU", value: "" },
+  ];
+
+  detailItems.forEach((row) => {
+    drawVectorCheckmark(doc, checkX, y);
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(10);
+    doc.setTextColor(17, 24, 39);
+    doc.text(row.label, labelX, y);
+    doc.text(":", colonX, y);
+
+    if (row.value) {
+      doc.setFont("helvetica", row.boldItalic ? "bolditalic" : "normal");
+      const wrapped = doc.splitTextToSize(row.value, valueMaxW);
+      doc.text(wrapped, valueX, y);
+      y += Math.max(1, wrapped.length) * 5.2 + 1.2;
+    } else {
+      y += 4.5;
+    }
   });
 
-  const afterInfoY = ((doc as any).lastAutoTable?.finalY || 140) + 8;
-  const skuTitleY = drawPdfSectionHeading(
-    doc,
-    `Daftar Produk SKU Terpilih (${skp.selectedSkus.length} Item)`,
-    afterInfoY
-  );
-
+  // 7. Tabel Resmi Product SKU (SKU | Bar Code Inner | Bar Code Outer)
   autoTable(doc, {
-    ...DEFAULT_TABLE_STYLES,
-    startY: skuTitleY,
+    startY: y,
+    margin: { left: labelX, right: marginR, bottom: 18 },
     theme: "grid",
-    head: [["No", "Barcode", "Item Name"]],
+    styles: {
+      font: "helvetica",
+      fontSize: 8.8,
+      cellPadding: { top: 2.2, right: 3, bottom: 2.2, left: 3 },
+      textColor: [17, 24, 39],
+      lineColor: [30, 30, 30],
+      lineWidth: 0.25,
+      valign: "middle",
+    },
+    headStyles: {
+      fillColor: [217, 217, 217],
+      textColor: [17, 24, 39],
+      fontStyle: "bold",
+      halign: "center",
+      fontSize: 9,
+    },
+    head: [["SKU", "Bar Code Inner", "Bar Code Outer"]],
     body:
       skp.selectedSkus.length > 0
-        ? skp.selectedSkus.map((s, idx) => [idx + 1, s.barcode, s.itemName])
-        : [["-", "-", "Belum ada SKU dipilih"]],
+        ? skp.selectedSkus.map((s) => [s.itemName, s.barcode || "-", "-"])
+        : [["Belum ada SKU dipilih", "-", "-"]],
     columnStyles: {
-      0: { cellWidth: 14 },
-      1: { cellWidth: 42 },
+      0: { halign: "left" },
+      1: { cellWidth: 36, halign: "center" },
+      2: { cellWidth: 36, halign: "center" },
     },
-    didParseCell: buildColumnAlignHook({
-      0: "center",
-      1: "center",
-      2: "left",
-    }),
   });
 
-  const signY = ((doc as any).lastAutoTable?.finalY || 195) + 10;
+  y = ((doc as any).lastAutoTable?.finalY || y + 24) + 8;
 
-  drawPdfSignatureBoxes(
-    doc,
-    [
-      {
-        header: "Disiapkan Oleh (FC)",
-        name: "Siti Firdaus",
-        roleLabel: "Field Coordinator",
-      },
-      {
-        header: "Menyetujui (Territory Sales)",
-        digitalSignature: skp.tsSignature || undefined,
-        name: skp.ts,
-        roleLabel: "Territory Sales",
-      },
-      {
-        header: "Pelaksana (Salesman)",
-        name: skp.salesman,
-        roleLabel: "Salesman PIC",
-      },
-    ],
-    signY
+  // Pastikan bagian ketentuan klaim + tanda tangan tidak terpotong di bawah halaman
+  const neededFooterBlockH = 92;
+  if (y + neededFooterBlockH > pageH - 16) {
+    doc.addPage();
+    drawHaleonFormalLogo(doc, rightX, 20);
+    y = 34;
+  }
+
+  // 8. Ketentuan Penagihan & Klaim (sesuai format surat resmi Haleon)
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(10);
+  doc.setTextColor(17, 24, 39);
+
+  const claimProgramWord = (skp.programType || "program").toLowerCase();
+  const claimIntro = doc.splitTextToSize(
+    `Toko akan menagihkan hasil ${claimProgramWord} kepada distributor yang bekerjasama dengan melampirkan :`,
+    contentW
   );
+  doc.text(claimIntro, marginL, y);
+  y += claimIntro.length * 5 + 2;
 
-  applyPdfHeaderFooter(doc, {
-    title: "SURAT KESEPAKATAN PROGRAM (SKP)",
-    subtitle: `${skp.programType.toUpperCase()} • ${skp.store}`,
-    docCode: skp.skpNumber,
-    areaLabel: skp.city ? `Area ${skp.city}` : "Semua Area",
+  const attachments = [
+    "1.  SKP yang sudah di tanda tangani",
+    "2.  Data sell out selama periode program",
+    "3.  Kwitansi",
+  ];
+  attachments.forEach((line) => {
+    doc.text(line, marginL + 8, y);
+    y += 5.2;
   });
+
+  y += 2;
+  const termsLine1 = doc.splitTextToSize(
+    "Claim yang tidak melampirkan dokumen diatas dianggap tidak valid dan tidak akan diproses.",
+    contentW
+  );
+  doc.text(termsLine1, marginL, y);
+  y += termsLine1.length * 5 + 0.5;
+
+  const claimDeadlineVal =
+    skp.claimDeadlineDays === undefined
+      ? 30
+      : skp.claimDeadlineDays === null || skp.claimDeadlineDays <= 0
+      ? null
+      : Math.floor(skp.claimDeadlineDays);
+  const termsLine2 = doc.splitTextToSize(
+    claimDeadlineVal !== null
+      ? `Claim akan ditutup maximum ${claimDeadlineVal} hari setelah program promosi selesai.`
+      : "Claim dapat diajukan setelah program promosi selesai (tanpa batas waktu penutupan klaim).",
+    contentW
+  );
+  doc.text(termsLine2, marginL, y);
+  y += termsLine2.length * 5 + 5.5;
+
+  doc.text("Terima kasih atas perhatian dan kerjasamanya.", marginL, y);
+  y += 9;
+
+  // 9. Kota & Tanggal
+  const periodYear =
+    (skp.periodStart || "").slice(0, 4) || String(new Date().getFullYear());
+  const dateDisplay = skp.tsSignedAt
+    ? formatFormalSkpDate(skp.tsSignedAt)
+    : `.................................... ${periodYear}`;
+  doc.text(`${(skp.city || "SURABAYA").toUpperCase()}, ${dateDisplay}`, marginL, y);
+
+  // 10. Menyetujui & Blok Tanda Tangan (Haleon & Pihak Toko)
+  y += 9;
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(10.5);
+  doc.text("Menyetujui,", pageW / 2, y, { align: "center" });
+
+  const signLineY = y + 24;
+  const leftCenterX = marginL + 28;
+  const rightCenterX = rightX - 28;
+
+  // Jika TS sudah menandatangani secara digital, tampilkan di atas garis Haleon
+  if (skp.tsSignature) {
+    doc.setFont("helvetica", "bolditalic");
+    doc.setFontSize(10);
+    doc.setTextColor(30, 58, 138);
+    doc.text(skp.tsSignature, leftCenterX, signLineY - 7, { align: "center" });
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(8);
+    doc.setTextColor(71, 85, 105);
+    doc.text(skp.ts || "Territory Sales", leftCenterX, signLineY - 2.5, { align: "center" });
+  }
+
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(10.5);
+  doc.setTextColor(17, 24, 39);
+  doc.text("( ________________________ )", leftCenterX, signLineY, { align: "center" });
+  doc.text("( ________________________ )", rightCenterX, signLineY, { align: "center" });
+
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(10);
+  doc.text("Haleon", leftCenterX, signLineY + 5.5, { align: "center" });
+  doc.text("Pihak Toko", rightCenterX, signLineY + 5.5, { align: "center" });
+
+  applyFormalLetterFooter(doc);
 
   return doc.output("blob");
 }
 
 export function downloadSkpPdf(skp: SkpDocument) {
   const blob = generateSkpPdfBlob(skp);
-  const safeStore = skp.store.replace(/[^a-zA-Z0-9]+/g, "_");
-  triggerDownload(blob, `${skp.skpNumber}_${safeStore}.pdf`);
+  const safeStore = sanitizeZipSegment(skp.store, "Toko");
+  const safeNum = sanitizeZipSegment(skp.skpNumber, "SKP");
+  triggerDownload(blob, `${safeNum}_${safeStore}.pdf`);
 }
 
 function buildSkpRekapWorkbook(skpList: SkpDocument[]) {
@@ -1390,11 +1632,12 @@ function populateSkpZipFolder(root: JSZip, skpList: SkpDocument[]) {
   });
 }
 
-export async function downloadSkpZip(skpList: SkpDocument[]) {
+export async function downloadSkpZip(skpList: SkpDocument[], filterLabel?: string) {
   const zip = new JSZip();
   populateSkpZipFolder(zip, skpList);
   const blob = await zip.generateAsync({ type: "blob" });
-  triggerDownload(blob, `SKP_Bundle_${new Date().toISOString().slice(0, 7)}.zip`);
+  const suffix = filterLabel ? `_${sanitizeZipSegment(filterLabel, "Filter")}` : "";
+  triggerDownload(blob, `SKP_Bundle_${new Date().toISOString().slice(0, 7)}${suffix}.zip`);
 }
 
 export function exportSkpRekapExcel(skpList: SkpDocument[]) {
@@ -1520,6 +1763,27 @@ export function downloadSkpExcelTemplate() {
   XLSX.writeFile(wb, "Template_Upload_SKP_Otomatis.xlsx");
 }
 
+function normalizeExcelDateCell(raw: any, fallback: string): string {
+  if (raw == null || raw === "") return fallback;
+  if (typeof raw === "number" && Number.isFinite(raw) && raw > 25000) {
+    // Excel serial date (days since 1899-12-30)
+    const utcMs = Math.round((raw - 25569) * 86400 * 1000);
+    const d = new Date(utcMs);
+    if (!Number.isNaN(d.getTime())) {
+      return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(
+        d.getUTCDate()
+      ).padStart(2, "0")}`;
+    }
+  }
+  const str = String(raw).trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(str)) return str.slice(0, 10);
+  const dmy = str.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+  if (dmy) {
+    return `${dmy[3]}-${dmy[2].padStart(2, "0")}-${dmy[1].padStart(2, "0")}`;
+  }
+  return str || fallback;
+}
+
 export async function parseSkpExcelFile(file: File) {
   const buf = await file.arrayBuffer();
   const wb = XLSX.read(buf, { type: "array" });
@@ -1537,6 +1801,7 @@ export async function parseSkpExcelFile(file: File) {
         : rawType.toLowerCase().includes("rebate")
         ? "Rebate"
         : "Rafraksi";
+      const rawAmount = String(r["Nominal Budget"] ?? r["budget_amount"] ?? 0).replace(/[^\d.-]/g, "");
       return {
         store: String(r["Nama Toko"] || r["store"] || r["nama_toko"] || ""),
         city: String(r["Kota"] || r["city"] || r["kota"] || "Surabaya"),
@@ -1544,39 +1809,132 @@ export async function parseSkpExcelFile(file: File) {
         program: String(r["Promo"] || r["program"] || programType),
         taNumber: String(r["Nomor TA"] || r["ta_number"] || ""),
         mechanism: String(r["Mekanisme"] || r["mechanism"] || ""),
-        periodStart: String(r["Periode Mulai"] || r["period_start"] || "2026-10-01"),
-        periodEnd: String(r["Periode Selesai"] || r["period_end"] || "2026-10-31"),
+        periodStart: normalizeExcelDateCell(r["Periode Mulai"] ?? r["period_start"], "2026-10-01"),
+        periodEnd: normalizeExcelDateCell(r["Periode Selesai"] ?? r["period_end"], "2026-10-31"),
         budgetNumber: String(r["Nomor Budget"] || r["budget_number"] || "BG-2026-NEW"),
-        budgetAmount: Number(r["Nominal Budget"] || r["budget_amount"] || 0),
+        budgetAmount: Number(rawAmount) || 0,
         salesman: String(r["Salesman"] || r["salesman"] || "Mochamad Hanif Aziz"),
       };
     });
 }
 
 // =========================================================================
-// 4. PROGRAM TRACKER EXCEL (DENGAN LINK FOTO)
+// 4. PROGRAM TRACKER EXCEL & ZIP FOTO (DENGAN LINK FOTO & FOLDER RAPI)
 // =========================================================================
-export function exportProgramTrackerExcel(items: ProgramTrackerItem[]) {
-  const rows = items.map((item, idx) => ({
-    No: idx + 1,
-    ID: item.id,
-    "Nama Toko": item.store,
-    Kota: item.city,
-    Program: item.program,
-    Periode: item.period || "-",
-    "Budget (Rp)": item.budgetAmount || 0,
-    TS: item.tsName || "-",
-    "Manpower PIC": item.owner,
-    Role: item.ownerRole || "-",
-    "Status Verifikasi": item.verificationStatus || "Menunggu Verifikasi",
-    Keterangan: item.notes,
-    "Link Foto": (item.photoKeys?.length ? item.photoKeys : item.photos).join(" | "),
-    "Terakhir Diperbarui": item.lastUpdated,
-  }));
-  const ws = XLSX.utils.json_to_sheet(rows);
+function buildProgramTrackerWorkbook(items: ProgramTrackerItem[], includeZipPath = false) {
+  const rows = items.map((item, idx) => {
+    const photoList = item.photoFiles?.length
+      ? item.photoFiles
+      : (item.photoKeys?.length ? item.photoKeys : item.photos).map((k, i) => ({
+          id: String(i),
+          key: k,
+          name: item.photos[i] || `Foto_${i + 1}.jpg`,
+        }));
+    const cityFolder = `Area_${sanitizeZipSegment(item.city, "Umum")}`;
+    const storeFolder = sanitizeZipSegment(item.store, "Toko");
+    const datePrefix = sanitizeZipSegment(item.reportDate || "Tanggal", "Tgl");
+    const ownerFolder = sanitizeZipSegment(item.owner, "PIC");
+
+    const photoLinks = photoList
+      .map((p, i) => {
+        if (includeZipPath) {
+          const safeName = sanitizeZipSegment(p.name, `Foto_${i + 1}.jpg`);
+          return `${cityFolder}/${storeFolder}/${datePrefix}_${ownerFolder}/${safeName}`;
+        }
+        if (p.key && (p.key.startsWith("http://") || p.key.startsWith("https://"))) {
+          return p.key;
+        }
+        return `[${p.name}] (${p.key || "cloud-foto"})`;
+      })
+      .join(" | ");
+
+    return {
+      No: idx + 1,
+      "Tanggal Lapor": item.reportDate || "-",
+      "Nama Toko": item.store,
+      Kota: item.city,
+      TS: item.tsName || "-",
+      "Jenis Program": item.programType || "-",
+      "Nama Program": item.program,
+      "Nomor SKP": item.skpNumber || "-",
+      Periode: item.period || "-",
+      "Budget (Rp)": item.budgetAmount || 0,
+      "Pelapor (PIC)": item.owner,
+      Role: item.ownerRole || "-",
+      "Status Verifikasi": item.verificationStatus || "Menunggu Verifikasi",
+      "Diverifikasi Oleh": item.verifiedBy || "-",
+      Keterangan: item.notes,
+      "Jumlah Foto": photoList.length,
+      "Link / Path Foto": photoLinks || "-",
+      "Waktu Input": item.lastUpdated,
+    };
+  });
+  const ws = XLSX.utils.json_to_sheet(
+    rows.length > 0 ? rows : [{ Info: "Belum ada data dokumentasi program pada filter ini." }]
+  );
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, "Program_Tracker");
-  XLSX.writeFile(wb, `Program_Tracker_Dokumentasi_${new Date().toISOString().slice(0, 10)}.xlsx`);
+  return wb;
+}
+
+export function exportProgramTrackerExcel(items: ProgramTrackerItem[], filterLabel?: string) {
+  const wb = buildProgramTrackerWorkbook(items, false);
+  const suffix = filterLabel ? `_${sanitizeZipSegment(filterLabel, "Filter")}` : "";
+  XLSX.writeFile(
+    wb,
+    `Program_Tracker_Dokumentasi_${new Date().toISOString().slice(0, 10)}${suffix}.xlsx`
+  );
+}
+
+export async function downloadProgramTrackerZip(
+  items: ProgramTrackerItem[],
+  filterLabel?: string
+) {
+  const zip = new JSZip();
+  const wb = buildProgramTrackerWorkbook(items, true);
+  const xlsxOut = XLSX.write(wb, { bookType: "xlsx", type: "array" });
+  zip.file("00_Rekap_Program_Tracker.xlsx", xlsxOut);
+
+  for (const item of items) {
+    const cityFolder = `Area_${sanitizeZipSegment(item.city, "Umum")}`;
+    const storeFolder = sanitizeZipSegment(item.store, "Toko");
+    const datePrefix = sanitizeZipSegment(item.reportDate || "Tanggal", "Tgl");
+    const ownerFolder = sanitizeZipSegment(item.owner, "PIC");
+    const folderPath = `${cityFolder}/${storeFolder}/${datePrefix}_${ownerFolder}`;
+
+    const photoList = item.photoFiles?.length
+      ? item.photoFiles
+      : (item.photoKeys || []).map((k, i) => ({
+          id: String(i),
+          key: k,
+          name: item.photos[i] || `Foto_${i + 1}.jpg`,
+          dataUrl: undefined as string | undefined,
+        }));
+
+    for (let i = 0; i < photoList.length; i += 1) {
+      const p = photoList[i];
+      const resolved =
+        p.dataUrl ||
+        (p.key && (p.key.startsWith("data:") || p.key.startsWith("http"))
+          ? p.key
+          : await getMediaLocally(p.key));
+      const binary = resolved ? dataUrlToBinary(resolved) : null;
+      if (binary) {
+        const cleanBase = sanitizeZipSegment(
+          (p.name || `Foto_${i + 1}`).replace(/\.[^.]+$/, ""),
+          `Foto_${i + 1}`
+        );
+        zip.file(`${folderPath}/${String(i + 1).padStart(2, "0")}_${cleanBase}.${binary.ext}`, binary.bytes);
+      }
+    }
+  }
+
+  const blob = await zip.generateAsync({ type: "blob" });
+  const suffix = filterLabel ? `_${sanitizeZipSegment(filterLabel, "Filter")}` : "";
+  triggerDownload(
+    blob,
+    `Program_Tracker_Foto_${new Date().toISOString().slice(0, 10)}${suffix}.zip`
+  );
 }
 
 // =========================================================================
@@ -2422,8 +2780,9 @@ export function exportPersonalReportPdf(summary: PersonalSummaryExport) {
     areaLabel: summary.area ? `Area ${summary.area}` : "Semua Area",
   });
 
-  const safeName = summary.employeeName.replace(/[^a-zA-Z0-9]+/g, "_");
-  doc.save(`Report_Personal_${safeName}.pdf`);
+  const safeName = sanitizeZipSegment(summary.employeeName, "User");
+  const safePeriod = sanitizeZipSegment(summary.periodLabel, new Date().toISOString().slice(0, 7));
+  doc.save(`Report_Personal_${safeName}_${safePeriod}.pdf`);
 }
 
 export function exportPersonalReportExcel(summary: PersonalSummaryExport) {
@@ -2540,8 +2899,9 @@ export function exportPersonalReportExcel(summary: PersonalSummaryExport) {
     ),
     "Klaim_Expenses"
   );
-  const safeName = summary.employeeName.replace(/[^a-zA-Z0-9]+/g, "_");
-  XLSX.writeFile(wb, `Report_Personal_${safeName}.xlsx`);
+  const safeName = sanitizeZipSegment(summary.employeeName, "User");
+  const safePeriod = sanitizeZipSegment(summary.periodLabel, new Date().toISOString().slice(0, 7));
+  XLSX.writeFile(wb, `Report_Personal_${safeName}_${safePeriod}.xlsx`);
 }
 
 export async function parseSellOutExcelFile(

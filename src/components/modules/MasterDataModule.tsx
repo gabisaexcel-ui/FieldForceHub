@@ -41,7 +41,7 @@ import type {
   WeeklyOffDivision,
   WeeklyOffSchedule,
 } from "../../types";
-import { appConfirm } from "../AppDialog";
+import { appAlert, appConfirm } from "../AppDialog";
 import { SearchableSelect } from "../SearchableSelect";
 
 const MONTH_SHORT_ID = [
@@ -363,13 +363,53 @@ export function MasterDataModule({
   const handleAddSku = async (e: React.FormEvent) => {
     e.preventDefault();
     const isEdit = Boolean(editingSkuId);
+    const cleanBarcode = skuBarcode.trim();
+    const cleanName = skuName.trim().toUpperCase();
+
+    if (!cleanBarcode || !cleanName) {
+      await appAlert({
+        tone: "warning",
+        title: "Data SKU Belum Lengkap",
+        message: "Kode barcode SKU dan nama produk wajib diisi.",
+      });
+      return;
+    }
+
+    const dupBarcode = skus.find(
+      (s) =>
+        s.id !== editingSkuId &&
+        s.barcode.trim().toLowerCase() === cleanBarcode.toLowerCase()
+    );
+    if (dupBarcode) {
+      await appAlert({
+        tone: "warning",
+        title: "Kode SKU / Barcode Sudah Terdaftar",
+        message: `Kode barcode "${cleanBarcode}" sudah digunakan oleh produk "${dupBarcode.itemName}". Gunakan kode barcode SKU yang berbeda.`,
+      });
+      return;
+    }
+
+    const dupName = skus.find(
+      (s) =>
+        s.id !== editingSkuId &&
+        s.itemName.trim().toUpperCase() === cleanName
+    );
+    if (dupName) {
+      await appAlert({
+        tone: "warning",
+        title: "Nama Produk SKU Sudah Terdaftar",
+        message: `Produk "${dupName.itemName}" sudah terdaftar di Master Data (barcode: ${dupName.barcode}).`,
+      });
+      return;
+    }
+
     const nextNum = String(skus.length + 1).padStart(3, "0");
     const next = await saveMasterSku(
       {
         id: editingSkuId || `SKU-${nextNum}-${Date.now().toString().slice(-3)}`,
-        barcode: skuBarcode.trim(),
-        itemName: skuName.trim().toUpperCase(),
-        brand: skuName.trim().split(" ")[0].toUpperCase(),
+        barcode: cleanBarcode,
+        itemName: cleanName,
+        brand: cleanName.split(" ")[0],
         active: true,
       },
       account.name

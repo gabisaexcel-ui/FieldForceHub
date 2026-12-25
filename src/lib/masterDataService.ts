@@ -70,19 +70,19 @@ export async function saveMasterSku(sku: SkuItem, actorName = "Admin"): Promise<
   localStorage.setItem(SKU_STORAGE_KEY, JSON.stringify(next));
 
   if (isSupabaseConfigured && supabase) {
-    void supabase
-      .from("master_skus")
-      .upsert(
-        {
-          id: sku.id,
-          barcode: sku.barcode,
-          item_name: sku.itemName,
-          brand: sku.brand || sku.itemName.split(" ")[0],
-          active: sku.active ?? true,
-        },
-        { onConflict: "id" }
-      )
-      .then(() => undefined, () => undefined);
+    const { error } = await supabase.from("master_skus").upsert(
+      {
+        id: sku.id,
+        barcode: sku.barcode,
+        item_name: sku.itemName,
+        brand: sku.brand || sku.itemName.split(" ")[0],
+        active: sku.active ?? true,
+      },
+      { onConflict: "id" }
+    );
+    if (error) {
+      console.warn("master_skus upsert error:", error.message);
+    }
   }
   logAudit({
     actorName,
@@ -101,7 +101,10 @@ export async function deleteMasterSku(skuId: string, actorName = "Admin"): Promi
   localStorage.setItem(SKU_STORAGE_KEY, JSON.stringify(next));
 
   if (isSupabaseConfigured && supabase) {
-    void supabase.from("master_skus").delete().eq("id", skuId).then(() => undefined, () => undefined);
+    const { error } = await supabase.from("master_skus").delete().eq("id", skuId);
+    if (error) {
+      console.warn("master_skus delete error:", error.message);
+    }
   }
   logAudit({
     actorName,

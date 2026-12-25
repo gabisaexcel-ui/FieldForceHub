@@ -5,14 +5,434 @@ import type {
   DemoAccount,
   SkpDocument,
   SkpProgramType,
+  SkpProofFile,
+  SkpRevisionEntry,
+  SkpRevisionFieldDiff,
   SkpSelectedSku,
   SkpStatus,
 } from "../types";
 
 const SKP_STORAGE_KEY = "fieldforce:skp_documents";
 
+export function getLocalTodayIso(): string {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(
+    now.getDate()
+  ).padStart(2, "0")}`;
+}
+
+function diffIsoDays(fromIso: string, toIso: string): number {
+  const a = new Date(`${fromIso.slice(0, 10)}T00:00:00`);
+  const b = new Date(`${toIso.slice(0, 10)}T00:00:00`);
+  if (Number.isNaN(a.getTime()) || Number.isNaN(b.getTime())) return 0;
+  return Math.round((b.getTime() - a.getTime()) / 86400000);
+}
+
+export interface SkpPeriodLifecycle {
+  phase: "upcoming" | "running" | "ending_soon" | "ended";
+  isEnded: boolean;
+  canClaim: boolean;
+  isClaimExpired: boolean;
+  hasClaimDeadline: boolean;
+  claimDeadlineDays: number | null;
+  displayStatus: string;
+  needsClaimAlert: boolean;
+  daysUntilStart: number;
+  daysRemaining: number;
+  daysSinceEnded: number;
+  claimDeadlineLeft: number | null;
+  countdownLabel: string;
+  badgeTone:
+    | "upcoming"
+    | "running"
+    | "ending"
+    | "claim_now"
+    | "completed_claimed"
+    | "ended_muted";
+}
+
+export function getSkpPeriodLifecycle(
+  doc: Pick<
+    SkpDocument,
+    "periodStart" | "periodEnd" | "status" | "claimStatus" | "claimDeadlineDays"
+  >,
+  todayIso = getLocalTodayIso()
+): SkpPeriodLifecycle {
+  const start = (doc.periodStart || "").slice(0, 10);
+  const end = (doc.periodEnd || "").slice(0, 10);
+  const isRunningProgram = doc.status === "Program Jalan";
+  const isClaimed = doc.claimStatus === "Sudah";
+  const resolvedDeadline: number | null =
+    doc.claimDeadlineDays === undefined
+      ? 30
+      : doc.claimDeadlineDays === null || doc.claimDeadlineDays <= 0
+      ? null
+      : Math.floor(doc.claimDeadlineDays);
+  const hasClaimDeadline = resolvedDeadline !== null;
+
+  if (end && todayIso > end) {
+    const daysSinceEnded = Math.max(1, diffIsoDays(end, todayIso));
+    const claimDeadlineLeft =
+      resolvedDeadline !== null ? resolvedDeadline - daysSinceEnded : null;
+    const isClaimExpired =
+      isRunningProgram && !isClaimed && claimDeadlineLeft !== null && claimDeadlineLeft < 0;
+    const displayStatus = isRunningProgram ? "Program Selesai" : doc.status;
+    const needsClaimAlert = isRunningProgram && !isClaimed && !isClaimExpired;
+    const badgeTone = isRunningProgram
+      ? isClaimed
+        ? "completed_claimed"
+        : isClaimExpired
+        ? "ended_muted"
+        : "claim_now"
+      : "ended_muted";
+
+    let countdownLabel = `Berakhir ${daysSinceEnded} hr lalu`;
+    if (isRunningProgram) {
+      if (isClaimed) {
+        countdownLabel = `Selesai ${daysSinceEnded} hr lalu`;
+      } else if (claimDeadlineLeft === null) {
+        countdownLabel = `Selesai ${daysSinceEnded} hr lalu • Tanpa batas klaim`;
+      } else if (claimDeadlineLeft > 0) {
+        countdownLabel = `Selesai ${daysSinceEnded} hr lalu • Batas klaim ${claimDeadlineLeft} hr`;
+      } else if (claimDeadlineLeft === 0) {
+        countdownLabel = `Selesai ${daysSinceEnded} hr lalu • Batas klaim hari ini`;
+      } else {
+        countdownLabel = `Selesai ${daysSinceEnded} hr lalu • Lewat batas ${resolvedDeadline} hr`;
+      }
+    }
+
+    return {
+      phase: "ended",
+      isEnded: true,
+      canClaim: isRunningProgram && (!isClaimExpired || isClaimed),
+      isClaimExpired,
+      hasClaimDeadline,
+      claimDeadlineDays: resolvedDeadline,
+      displayStatus,
+      needsClaimAlert,
+      daysUntilStart: 0,
+      daysRemaining: 0,
+      daysSinceEnded,
+      claimDeadlineLeft,
+      countdownLabel,
+      badgeTone,
+    };
+  }
+
+  if (start && todayIso < start) {
+    const daysUntilStart = Math.max(1, diffIsoDays(todayIso, start));
+    const daysRemaining = end ? Math.max(0, diffIsoDays(todayIso, end)) : 0;
+    return {
+      phase: "upcoming",
+      isEnded: false,
+      canClaim: false,
+      isClaimExpired: false,
+      hasClaimDeadline,
+      claimDeadlineDays: resolvedDeadline,
+      displayStatus: doc.status,
+      needsClaimAlert: false,
+      daysUntilStart,
+      daysRemaining,
+      daysSinceEnded: 0,
+      claimDeadlineLeft: resolvedDeadline,
+      countdownLabel: `Mulai ${daysUntilStart} hr lagi`,
+      badgeTone: "upcoming",
+    };
+  }
+
+  const daysRemaining = end ? Math.max(0, diffIsoDays(todayIso, end)) : 0;
+  const isEndingSoon = daysRemaining <= 3;
+  const countdownLabel =
+    daysRemaining === 0
+      ? "Berakhir hari ini"
+      : `Sisa ${daysRemaining} hari lagi`;
+
+  return {
+    phase: isEndingSoon ? "ending_soon" : "running",
+    isEnded: false,
+    canClaim: false,
+    isClaimExpired: false,
+    hasClaimDeadline,
+    claimDeadlineDays: resolvedDeadline,
+    displayStatus: doc.status,
+    needsClaimAlert: false,
+    daysUntilStart: 0,
+    daysRemaining,
+    daysSinceEnded: 0,
+    claimDeadlineLeft: resolvedDeadline,
+    countdownLabel,
+    badgeTone: isEndingSoon ? "ending" : "running",
+  };
+}
+
 function notifyChange() {
   window.dispatchEvent(new CustomEvent("fieldforce:data-changed"));
+}
+
+function parseSkpMeta(raw?: string | null): {
+  revisionHistory: SkpRevisionEntry[];
+  claimDeadlineDays: number | null | undefined;
+} {
+  if (!raw || typeof raw !== "string") {
+    return { revisionHistory: [], claimDeadlineDays: undefined };
+  }
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) {
+    return { revisionHistory: [], claimDeadlineDays: undefined };
+  }
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (Array.isArray(parsed)) {
+      return { revisionHistory: parsed, claimDeadlineDays: undefined };
+    }
+    if (parsed && typeof parsed === "object") {
+      const revisionHistory = Array.isArray(parsed.revisionHistory)
+        ? parsed.revisionHistory
+        : [];
+      const hasDeadlineKey = Object.prototype.hasOwnProperty.call(
+        parsed,
+        "claimDeadlineDays"
+      );
+      const rawDl = parsed.claimDeadlineDays;
+      const claimDeadlineDays = !hasDeadlineKey
+        ? undefined
+        : rawDl === null || Number(rawDl) <= 0
+        ? null
+        : Math.floor(Number(rawDl));
+      return { revisionHistory, claimDeadlineDays };
+    }
+  } catch {
+    // ignore non-json legacy string
+  }
+  return { revisionHistory: [], claimDeadlineDays: undefined };
+}
+
+function serializeSkpMeta(doc: {
+  revisionHistory?: SkpRevisionEntry[];
+  claimDeadlineDays?: number | null;
+}): string | null {
+  const hasRev = Boolean(doc.revisionHistory && doc.revisionHistory.length > 0);
+  const hasExplicitDeadline = doc.claimDeadlineDays !== undefined;
+  if (!hasRev && !hasExplicitDeadline) return null;
+  const payload: Record<string, any> = {};
+  if (hasRev) payload.revisionHistory = doc.revisionHistory;
+  if (hasExplicitDeadline) {
+    const dl = doc.claimDeadlineDays;
+    payload.claimDeadlineDays =
+      dl === null || dl === undefined || dl <= 0 ? null : Math.floor(dl);
+  }
+  return JSON.stringify(payload);
+}
+
+function buildSkpSnapshot(doc: SkpDocument): Record<string, string> {
+  return {
+    "Nama Toko": doc.store || "-",
+    Kota: doc.city || "-",
+    "Jenis Program": doc.programType || "-",
+    "Judul Promo": doc.program || "-",
+    "Nomor TA": doc.taNumber || "-",
+    Mekanisme: doc.mechanism || "-",
+    Periode: `${doc.periodStart} s/d ${doc.periodEnd}`,
+    "Nomor Budget": doc.budgetNumber || "-",
+    "Nominal Budget": `Rp ${Number(doc.budgetAmount || 0).toLocaleString("id-ID")}`,
+    "Salesman PIC": doc.salesman || "-",
+    "Produk SKU":
+      doc.selectedSkus.length > 0
+        ? `${doc.selectedSkus.length} SKU (${doc.selectedSkus.map((s) => s.itemName).join(", ")})`
+        : "0 SKU",
+  };
+}
+
+function diffSkpSnapshots(
+  beforeSnap?: Record<string, string>,
+  afterSnap?: Record<string, string>
+): SkpRevisionFieldDiff[] {
+  if (!beforeSnap || !afterSnap) return [];
+  const diffs: SkpRevisionFieldDiff[] = [];
+  Object.keys(afterSnap).forEach((field) => {
+    const bVal = beforeSnap[field] ?? "-";
+    const aVal = afterSnap[field] ?? "-";
+    if (bVal !== aVal) {
+      diffs.push({ field, before: bVal, after: aVal });
+    }
+  });
+  return diffs;
+}
+
+function normalizeDocFiles(doc: SkpDocument): SkpProofFile[] {
+  if (doc.signedProofFiles && doc.signedProofFiles.length > 0) {
+    return doc.signedProofFiles;
+  }
+  if (doc.signedProofDataUrl || doc.signedProofKey) {
+    const key = doc.signedProofKey || doc.signedProofDataUrl || "";
+    return [
+      {
+        id: "proof-legacy-0",
+        key,
+        name: doc.signedProofName || "Bukti_SKP",
+        dataUrl:
+          doc.signedProofDataUrl ||
+          (key.startsWith("data:") || key.startsWith("http") ? key : undefined),
+      },
+    ];
+  }
+  return [];
+}
+
+function mergeArchivedFiles(
+  existingArchive: SkpProofFile[] | undefined,
+  previousFiles: SkpProofFile[]
+): SkpProofFile[] {
+  const map = new Map<string, SkpProofFile>();
+  (existingArchive || []).forEach((f) => {
+    if (f && (f.key || f.id)) map.set(f.key || f.id, f);
+  });
+  previousFiles.forEach((f) => {
+    if (f && (f.key || f.id)) map.set(f.key || f.id, f);
+  });
+  // Simpan maksimal 8 file arsip terbaru
+  return Array.from(map.values()).slice(-8);
+}
+
+function parseProofFields(rawProof?: string | null, rawPath?: string | null): {
+  signedProofKey?: string;
+  signedProofName?: string;
+  signedProofDataUrl?: string;
+  signedProofFiles: SkpProofFile[];
+  archivedProofFiles: SkpProofFile[];
+} {
+  if (!rawProof) return { signedProofFiles: [], archivedProofFiles: [] };
+  const str = String(rawProof).trim();
+  if (!str) return { signedProofFiles: [], archivedProofFiles: [] };
+
+  if (str.startsWith("{") || str.startsWith("[")) {
+    try {
+      const parsed = JSON.parse(str);
+      // Format baru multi-file: { version: 2, files: [...], archivedFiles?: [...] }
+      if (parsed && Array.isArray(parsed.files)) {
+        const mapArr = (arr: any[]): SkpProofFile[] =>
+          arr
+            .filter((f: any) => f && (f.key || f.dataUrl))
+            .map((f: any, idx: number) => ({
+              id: f.id || `proof-${idx}-${Date.now()}`,
+              key: f.key || f.dataUrl || "",
+              name: f.name || `Bukti_SKP_${idx + 1}`,
+              dataUrl:
+                f.dataUrl ||
+                (typeof f.key === "string" &&
+                (f.key.startsWith("data:") || f.key.startsWith("http"))
+                  ? f.key
+                  : undefined),
+              uploadedAt: f.uploadedAt || undefined,
+            }));
+        const files = mapArr(parsed.files);
+        const archivedFiles = Array.isArray(parsed.archivedFiles)
+          ? mapArr(parsed.archivedFiles)
+          : [];
+        const first = files[0];
+        return {
+          signedProofKey: first?.key,
+          signedProofName: first?.name,
+          signedProofDataUrl: first?.dataUrl,
+          signedProofFiles: files,
+          archivedProofFiles: archivedFiles,
+        };
+      }
+      // Format objek single-file lama
+      if (parsed && (parsed.key || parsed.dataUrl)) {
+        const single: SkpProofFile = {
+          id: "proof-legacy-0",
+          key: parsed.key || parsed.dataUrl,
+          name: parsed.name || rawPath || "Bukti_SKP",
+          dataUrl: parsed.dataUrl || undefined,
+        };
+        return {
+          signedProofKey: single.key,
+          signedProofName: single.name,
+          signedProofDataUrl: single.dataUrl,
+          signedProofFiles: [single],
+          archivedProofFiles: [],
+        };
+      }
+    } catch {
+      // fall through
+    }
+  }
+
+  const isDirectUrl =
+    str.startsWith("data:") || str.startsWith("http://") || str.startsWith("https://");
+  const inferredName =
+    rawPath ||
+    (isDirectUrl
+      ? str.startsWith("data:application/pdf")
+        ? "Bukti_SKP.pdf"
+        : "Bukti_SKP.jpg"
+      : str.split("/").pop()) ||
+    "Bukti_SKP";
+  const single: SkpProofFile = {
+    id: "proof-legacy-0",
+    key: str,
+    name: inferredName,
+    dataUrl: isDirectUrl ? str : undefined,
+  };
+  return {
+    signedProofKey: single.key,
+    signedProofName: single.name,
+    signedProofDataUrl: single.dataUrl,
+    signedProofFiles: [single],
+    archivedProofFiles: [],
+  };
+}
+
+function serializeProofPayload(doc: SkpDocument): {
+  signed_skp_proof: string | null;
+  signed_document_path: string | null;
+} {
+  const files = normalizeDocFiles(doc);
+  const archived = doc.archivedProofFiles || [];
+
+  if (files.length === 0 && archived.length === 0) {
+    return { signed_skp_proof: null, signed_document_path: null };
+  }
+
+  // Batasi total payload dataUrl agar aman disimpan di kolom text Supabase
+  // Prioritaskan file aktif (terbaru), lalu file arsip (sebelum revisi)
+  let runningBytes = 0;
+  const MAX_TOTAL_BYTES = 9_500_000;
+  const packList = (list: SkpProofFile[]) =>
+    list.map((f) => {
+      const canEmbed =
+        Boolean(f.dataUrl) && runningBytes + (f.dataUrl?.length || 0) <= MAX_TOTAL_BYTES;
+      if (canEmbed && f.dataUrl) {
+        runningBytes += f.dataUrl.length;
+      }
+      return {
+        id: f.id,
+        key: f.key,
+        name: f.name,
+        dataUrl: canEmbed ? f.dataUrl : undefined,
+        uploadedAt: f.uploadedAt,
+      };
+    });
+
+  const serializedFiles = packList(files);
+  const serializedArchive = packList(archived);
+
+  const summaryPath =
+    files.length === 0
+      ? null
+      : files.length === 1
+      ? files[0].name
+      : `${files.length} file: ${files.map((f) => f.name).join(", ")}`.slice(0, 240);
+
+  return {
+    signed_skp_proof: JSON.stringify({
+      version: 2,
+      files: serializedFiles,
+      archivedFiles: serializedArchive,
+    }),
+    signed_document_path: summaryPath,
+  };
 }
 
 export async function fetchSkpDocuments(): Promise<SkpDocument[]> {
@@ -23,36 +443,50 @@ export async function fetchSkpDocuments(): Promise<SkpDocument[]> {
         .select("*")
         .order("created_at", { ascending: false });
       if (!error && data) {
-        const mapped: SkpDocument[] = data.map((d: any) => ({
-          id: d.id,
-          skpNumber: d.skp_number,
-          store: d.store_name,
-          city: d.city,
-          program: d.program_type,
-          programType: inferProgramType(d.program_type),
-          taNumber: d.ta_number || undefined,
-          mechanism: d.mechanism || undefined,
-          periodStart: d.period_start || new Date().toISOString().split("T")[0],
-          periodEnd: d.period_end || new Date().toISOString().split("T")[0],
-          budgetNumber: d.budget_number || "-",
-          budgetAmount: Number(d.budget_amount || 0),
-          ts: d.ts_name || "TS Surabaya & Sekitar (TS1)",
-          tsCode: d.ts_code || "TS1",
-          salesman: d.salesman_name || "Salesman",
-          salesmanCode: d.salesman_code || undefined,
-          selectedSkus: Array.isArray(d.selected_skus) ? d.selected_skus : [],
-          status: (d.status as SkpStatus) || "Draft FC",
-          claimStatus: (d.claim_status as "Belum" | "Sudah") || "Belum",
-          claimAmount: d.claim_amount != null ? Number(d.claim_amount) : undefined,
-          notRunningReason: d.not_running_reason || undefined,
-          isAdditionalStore: Boolean(d.is_additional_store),
-          tsSignature: d.ts_signature || undefined,
-          tsSignedAt: d.ts_signed_at || undefined,
-          signedProofKey: d.signed_skp_proof || undefined,
-          fcVerified: Boolean(d.fc_verified),
-          createdAt: d.created_at,
-        }));
-        localStorage.setItem(SKP_STORAGE_KEY, JSON.stringify(mapped));
+        const mapped: SkpDocument[] = data.map((d: any) => {
+          const proof = parseProofFields(d.signed_skp_proof, d.signed_document_path);
+          const meta = parseSkpMeta(d.program_status);
+          return {
+            id: d.id,
+            skpNumber: d.skp_number,
+            store: d.store_name,
+            city: d.city,
+            program: d.program_type,
+            programType: inferProgramType(d.program_type),
+            taNumber: d.ta_number || undefined,
+            mechanism: d.mechanism || undefined,
+            periodStart: d.period_start || new Date().toISOString().split("T")[0],
+            periodEnd: d.period_end || new Date().toISOString().split("T")[0],
+            budgetNumber: d.budget_number || "-",
+            budgetAmount: Number(d.budget_amount || 0),
+            ts: d.ts_name || "TS Surabaya & Sekitar (TS1)",
+            tsCode: d.ts_code || "TS1",
+            salesman: d.salesman_name || "Salesman",
+            salesmanCode: d.salesman_code || undefined,
+            selectedSkus: Array.isArray(d.selected_skus) ? d.selected_skus : [],
+            status: (d.status as SkpStatus) || "Draft FC",
+            claimStatus: (d.claim_status as "Belum" | "Sudah") || "Belum",
+            claimAmount: d.claim_amount != null ? Number(d.claim_amount) : undefined,
+            claimDeadlineDays: meta.claimDeadlineDays,
+            notRunningReason: d.not_running_reason || undefined,
+            isAdditionalStore: Boolean(d.is_additional_store),
+            tsSignature: d.ts_signature || undefined,
+            tsSignedAt: d.ts_signed_at || undefined,
+            signedProofKey: proof.signedProofKey,
+            signedProofName: proof.signedProofName,
+            signedProofDataUrl: proof.signedProofDataUrl,
+            signedProofFiles: proof.signedProofFiles,
+            archivedProofFiles: proof.archivedProofFiles,
+            fcVerified: Boolean(d.fc_verified),
+            revisionHistory: meta.revisionHistory,
+            createdAt: d.created_at,
+          };
+        });
+        try {
+          localStorage.setItem(SKP_STORAGE_KEY, JSON.stringify(mapped));
+        } catch {
+          // Ignore localStorage quota exceeded when large proof dataUrl exists
+        }
         return mapped;
       }
     } catch (err) {
@@ -111,6 +545,7 @@ export interface CreateSkpRowInput {
   periodEnd: string;
   budgetNumber: string;
   budgetAmount: number;
+  claimDeadlineDays?: number | null;
   salesman: string;
   salesmanCode?: string;
   selectedSkus: SkpSelectedSku[];
@@ -147,6 +582,7 @@ export async function createSkpDocumentsBatch(
       selectedSkus: row.selectedSkus,
       status: sendDirectlyToTs ? "Menunggu TTD TS" : "Draft FC",
       claimStatus: "Belum",
+      claimDeadlineDays: row.claimDeadlineDays === undefined ? 30 : row.claimDeadlineDays,
       createdAt: new Date().toISOString(),
     };
     runningList = [doc, ...runningList];
@@ -175,6 +611,7 @@ export async function createSkpDocumentsBatch(
         selected_skus: d.selectedSkus,
         status: d.status,
         claim_status: d.claimStatus,
+        program_status: serializeSkpMeta(d),
         created_by_name: actor.name,
       }))
     );
@@ -202,8 +639,23 @@ export async function createSkpDocumentsBatch(
   return runningList;
 }
 
+function saveSkpListCache(list: SkpDocument[]) {
+  try {
+    localStorage.setItem(SKP_STORAGE_KEY, JSON.stringify(list));
+  } catch {
+    // Fallback without heavy dataUrl in localStorage (Supabase + IndexedDB still hold it)
+    try {
+      const compact = list.map((d) => ({ ...d, signedProofDataUrl: undefined }));
+      localStorage.setItem(SKP_STORAGE_KEY, JSON.stringify(compact));
+    } catch {
+      // ignore
+    }
+  }
+}
+
 async function persistSkpUpdate(updated: SkpDocument) {
   if (isSupabaseConfigured && supabase) {
+    const proofPayload = serializeProofPayload(updated);
     const { error } = await supabase
       .from("skp_documents")
       .update({
@@ -225,7 +677,9 @@ async function persistSkpUpdate(updated: SkpDocument) {
         fc_verified: Boolean(updated.fcVerified),
         claim_status: updated.claimStatus,
         claim_amount: updated.claimAmount ?? null,
-        signed_skp_proof: updated.signedProofKey || null,
+        signed_skp_proof: proofPayload.signed_skp_proof,
+        signed_document_path: proofPayload.signed_document_path,
+        program_status: serializeSkpMeta(updated),
         selected_skus: updated.selectedSkus,
         budget_number: updated.budgetNumber,
         budget_amount: updated.budgetAmount,
@@ -260,6 +714,10 @@ export async function updateSkpDocument(
       periodEnd: updates.periodEnd,
       budgetNumber: updates.budgetNumber.trim(),
       budgetAmount: Number(updates.budgetAmount) || 0,
+      claimDeadlineDays:
+        updates.claimDeadlineDays !== undefined
+          ? updates.claimDeadlineDays
+          : d.claimDeadlineDays,
       ts: tsResolved.tsName,
       tsCode: tsResolved.tsCode,
       salesman: updates.salesman || d.salesman,
@@ -318,34 +776,124 @@ export async function deleteSkpDocument(
 export async function reviewAndSendToTs(
   id: string,
   actor: DemoAccount,
-  updates?: Partial<SkpDocument>
+  updates?: Partial<SkpDocument>,
+  resubmitNote?: string
 ): Promise<SkpDocument[]> {
   const current = await fetchSkpDocuments();
   let target: SkpDocument | undefined;
+  let wasRevision = false;
   const next = current.map((d) => {
     if (d.id !== id) return d;
-    target = { ...d, ...updates, status: "Menunggu TTD TS" };
+    wasRevision = d.status === "Revisi dari TS";
+    const nextHistory: SkpRevisionEntry[] = [...(d.revisionHistory || [])];
+    if (wasRevision) {
+      const mergedDoc: SkpDocument = { ...d, ...updates };
+      const lastTsRev = [...nextHistory].reverse().find((r) => r.stage === "TS_TO_FC");
+      const fieldChanges = diffSkpSnapshots(
+        lastTsRev?.beforeSnapshot,
+        buildSkpSnapshot(mergedDoc)
+      );
+      nextHistory.push({
+        id: `rev-${Date.now()}`,
+        at: new Date().toISOString(),
+        actorName: actor.name,
+        actorRole: actor.role,
+        stage: "FC_RESUBMIT_TS",
+        stageLabel: "FC Perbaiki & Kirim Ulang ke TS",
+        note:
+          resubmitNote?.trim() ||
+          (fieldChanges.length > 0
+            ? `Dokumen SKP diperbaiki pada ${fieldChanges.length} bagian dan dikirim ulang untuk TTD TS.`
+            : "Dokumen SKP telah diperiksa & dikirim ulang oleh FC untuk TTD TS."),
+        fromStatus: d.status,
+        toStatus: "Menunggu TTD TS",
+        fieldChanges: fieldChanges.length > 0 ? fieldChanges : undefined,
+      });
+    }
+    target = {
+      ...d,
+      ...updates,
+      status: "Menunggu TTD TS",
+      revisionHistory: nextHistory,
+    };
     return target;
   });
-  localStorage.setItem(SKP_STORAGE_KEY, JSON.stringify(next));
+  saveSkpListCache(next);
   if (target) {
     await persistSkpUpdate(target);
     pushNotification({
       targetRole: "TS",
-      title: `SKP Menunggu TTD TS (${target.skpNumber})`,
-      body: `Toko ${target.store} (${target.city}) siap ditandatangani oleh ${target.ts}.`,
+      title: wasRevision
+        ? `SKP Hasil Revisi FC Siap TTD TS (${target.skpNumber})`
+        : `SKP Menunggu TTD TS (${target.skpNumber})`,
+      body: wasRevision
+        ? `FC (${actor.name}) telah memperbaiki SKP toko ${target.store} (${target.city}) dan mengirim ulang untuk TTD TS.`
+        : `Toko ${target.store} (${target.city}) siap ditandatangani oleh ${target.ts}.`,
       moduleKey: "skp",
     });
     logAudit({
       actorName: actor.name,
       actorRole: actor.role,
-      action: "SEND_SKP_TS",
+      action: wasRevision ? "RESUBMIT_SKP_TS" : "SEND_SKP_TS",
       module: "SKP Otomatis",
       detail: `${target.skpNumber} dikirim ke ${target.ts}`,
     });
   }
   notifyChange();
   return next;
+}
+
+export async function requestSkpRevisionFromTs(
+  id: string,
+  actor: DemoAccount,
+  revisionNote: string
+): Promise<{ success: boolean; list?: SkpDocument[]; error?: string }> {
+  const cleanNote = revisionNote.trim();
+  if (!cleanNote) {
+    return { success: false, error: "Catatan revisi wajib diisi sebelum dikembalikan ke FC." };
+  }
+  const current = await fetchSkpDocuments();
+  let target: SkpDocument | undefined;
+  const next = current.map((d) => {
+    if (d.id !== id) return d;
+    const entry: SkpRevisionEntry = {
+      id: `rev-${Date.now()}`,
+      at: new Date().toISOString(),
+      actorName: actor.name,
+      actorRole: actor.role,
+      stage: "TS_TO_FC",
+      stageLabel: "Revisi TS -> FC",
+      note: cleanNote,
+      fromStatus: d.status,
+      toStatus: "Revisi dari TS",
+      beforeSnapshot: buildSkpSnapshot(d),
+    };
+    target = {
+      ...d,
+      status: "Revisi dari TS",
+      revisionHistory: [...(d.revisionHistory || []), entry],
+    };
+    return target;
+  });
+  saveSkpListCache(next);
+  if (target) {
+    await persistSkpUpdate(target);
+    pushNotification({
+      targetRole: "FC",
+      title: `Revisi SKP dari TS (${target.skpNumber})`,
+      body: `${actor.name} mengembalikan SKP toko ${target.store} untuk revisi: "${cleanNote}"`,
+      moduleKey: "skp",
+    });
+    logAudit({
+      actorName: actor.name,
+      actorRole: actor.role,
+      action: "REVISE_SKP_TS_TO_FC",
+      module: "SKP Otomatis",
+      detail: `${target.skpNumber} dikembalikan ke FC: ${cleanNote}`,
+    });
+  }
+  notifyChange();
+  return { success: true, list: next };
 }
 
 export async function signSkpAsTs(
@@ -365,13 +913,18 @@ export async function signSkpAsTs(
     };
     return target;
   });
-  localStorage.setItem(SKP_STORAGE_KEY, JSON.stringify(next));
+  saveSkpListCache(next);
   if (target) {
     await persistSkpUpdate(target);
     pushNotification({
       targetRole: "Salesman",
-      title: `SKP Sudah Ditandatangani TS (${target.skpNumber})`,
-      body: `SKP toko ${target.store} sudah di-TTD TS dan tersedia di akun Salesman (${target.salesman}).`,
+      targetUserCode: target.salesmanCode,
+      title: target.isAdditionalStore
+        ? `SKP Tambahan Sudah Ditandatangani TS (${target.skpNumber})`
+        : `SKP Sudah Ditandatangani TS (${target.skpNumber})`,
+      body: target.isAdditionalStore
+        ? `SKP toko tambahan ${target.store} (${target.city}) sudah ditandatangani TS dan masuk ke akun Salesman (${target.salesman}).`
+        : `SKP toko ${target.store} sudah di-TTD TS dan tersedia di akun Salesman (${target.salesman}).`,
       moduleKey: "skp",
     });
     logAudit({
@@ -392,8 +945,11 @@ export async function reportSkpExecution(
   payload: {
     status: "running" | "not_running";
     reason?: string;
+    revisionResponse?: string;
+    proofFiles?: SkpProofFile[];
     proofKey?: string;
     proofName?: string;
+    proofDataUrl?: string;
   }
 ): Promise<{ success: boolean; list?: SkpDocument[]; error?: string }> {
   if (payload.status === "not_running" && !payload.reason?.trim()) {
@@ -401,37 +957,109 @@ export async function reportSkpExecution(
   }
   const current = await fetchSkpDocuments();
   let target: SkpDocument | undefined;
+  let missingRevResponse = false;
+
   const next = current.map((d) => {
     if (d.id !== id) return d;
+    const prevHistory = d.revisionHistory || [];
+    const lastRev = prevHistory[prevHistory.length - 1];
+    const isRespondingToRevision = Boolean(lastRev && lastRev.stage === "FC_TO_SALESMAN");
+
+    if (isRespondingToRevision && !payload.revisionResponse?.trim()) {
+      missingRevResponse = true;
+      return d;
+    }
+
+    const previousFiles = normalizeDocFiles(d);
+    // Final list file lampiran (mengizinkan tambah, hapus, atau pakai file lama apa adanya)
+    const finalFiles: SkpProofFile[] = Array.isArray(payload.proofFiles)
+      ? payload.proofFiles
+      : payload.proofKey || payload.proofDataUrl
+      ? [
+          {
+            id: `proof-${Date.now()}`,
+            key: payload.proofKey || payload.proofDataUrl || "",
+            name: payload.proofName || "Bukti_SKP",
+            dataUrl: payload.proofDataUrl,
+            uploadedAt: new Date().toISOString(),
+          },
+        ]
+      : previousFiles;
+
+    const firstFile = finalFiles[0];
+    const nextHistory = [...prevHistory];
+    const nextArchived =
+      previousFiles.length > 0
+        ? mergeArchivedFiles(d.archivedProofFiles, previousFiles)
+        : d.archivedProofFiles || [];
+
+    if (isRespondingToRevision) {
+      const filesSummary =
+        finalFiles.length > 0
+          ? ` (${finalFiles.length} lampiran: ${finalFiles.map((f) => f.name).join(", ")})`
+          : " (tanpa lampiran)";
+      nextHistory.push({
+        id: `rev-${Date.now()}`,
+        at: new Date().toISOString(),
+        actorName: actor.name,
+        actorRole: actor.role,
+        stage: "SALESMAN_RESUBMIT",
+        stageLabel: "Tanggapan & Kirim Ulang Salesman",
+        note: `${payload.revisionResponse!.trim()}${filesSummary}`,
+        fromStatus: d.status,
+        toStatus: "Menunggu Verifikasi FC",
+        beforeFiles: previousFiles.map((f) => ({ id: f.id, key: f.key, name: f.name })),
+        afterFiles: finalFiles.map((f) => ({ id: f.id, key: f.key, name: f.name })),
+      });
+    }
+
     target = {
       ...d,
       status: "Menunggu Verifikasi FC",
       notRunningReason:
         payload.status === "not_running" ? payload.reason?.trim() : undefined,
-      signedProofKey: payload.proofKey || d.signedProofKey,
-      signedProofName: payload.proofName || d.signedProofName,
+      signedProofFiles: finalFiles,
+      archivedProofFiles: nextArchived,
+      signedProofKey: firstFile?.key,
+      signedProofName: firstFile?.name,
+      signedProofDataUrl: firstFile?.dataUrl,
       fcVerified: false,
-      // Temporary marker in claimStatus/notRunningReason: if notRunningReason is set, FC verification marks Program Tidak Jalan
+      revisionHistory: nextHistory,
     };
     return target;
   });
-  localStorage.setItem(SKP_STORAGE_KEY, JSON.stringify(next));
+
+  if (missingRevResponse) {
+    return {
+      success: false,
+      error: "Tanggapan / alasan balasan revisi ke FC wajib diisi sebelum mengirim ulang laporan.",
+    };
+  }
+
+  saveSkpListCache(next);
   if (target) {
     await persistSkpUpdate(target);
+    const hasRevResp = Boolean(payload.revisionResponse?.trim());
     pushNotification({
       targetRole: "FC",
-      title: `Laporan SKP dari Salesman (${target.skpNumber})`,
-      body: `${actor.name} melaporkan ${target.store} (${
-        payload.status === "running" ? "Program Jalan" : "Program Tidak Jalan"
-      }). Menunggu verifikasi FC.`,
+      title: hasRevResp
+        ? `Tanggapan Revisi SKP dari Salesman (${target.skpNumber})`
+        : `Laporan SKP dari Salesman (${target.skpNumber})`,
+      body: hasRevResp
+        ? `${actor.name} mengirim ulang ${target.store} (${
+            payload.status === "running" ? "Program Jalan" : "Program Tidak Jalan"
+          }): "${payload.revisionResponse!.trim()}"`
+        : `${actor.name} melaporkan ${target.store} (${
+            payload.status === "running" ? "Program Jalan" : "Program Tidak Jalan"
+          }). Menunggu verifikasi FC.`,
       moduleKey: "skp",
     });
     logAudit({
       actorName: actor.name,
       actorRole: actor.role,
-      action: "REPORT_SKP",
+      action: hasRevResp ? "RESUBMIT_REPORT_SKP" : "REPORT_SKP",
       module: "SKP Otomatis",
-      detail: `${target.skpNumber} -> ${payload.status}`,
+      detail: `${target.skpNumber} -> ${payload.status} (${target.signedProofFiles?.length || 0} file)`,
     });
   }
   notifyChange();
@@ -441,7 +1069,8 @@ export async function reportSkpExecution(
 export async function verifySkpExecutionAsFc(
   id: string,
   actor: DemoAccount,
-  approved: boolean
+  approved: boolean,
+  revisionNote?: string
 ): Promise<SkpDocument[]> {
   const current = await fetchSkpDocuments();
   let target: SkpDocument | undefined;
@@ -452,28 +1081,57 @@ export async function verifySkpExecutionAsFc(
       : d.notRunningReason
       ? "Program Tidak Jalan"
       : "Program Jalan";
+    const nextHistory = [...(d.revisionHistory || [])];
+    if (!approved) {
+      const reviewedFiles = normalizeDocFiles(d);
+      nextHistory.push({
+        id: `rev-${Date.now()}`,
+        at: new Date().toISOString(),
+        actorName: actor.name,
+        actorRole: actor.role,
+        stage: "FC_TO_SALESMAN",
+        stageLabel: "Revisi FC -> Salesman",
+        note:
+          revisionNote?.trim() ||
+          "Laporan pelaksanaan program dikembalikan oleh FC untuk diperbaiki.",
+        fromStatus: d.status,
+        toStatus: finalStatus,
+        beforeFiles: reviewedFiles.map((f) => ({ id: f.id, key: f.key, name: f.name })),
+      });
+    }
+    const nextArchived = !approved
+      ? mergeArchivedFiles(d.archivedProofFiles, normalizeDocFiles(d))
+      : d.archivedProofFiles;
     target = {
       ...d,
       status: finalStatus,
       fcVerified: approved,
+      archivedProofFiles: nextArchived,
+      revisionHistory: nextHistory,
     };
     return target;
   });
-  localStorage.setItem(SKP_STORAGE_KEY, JSON.stringify(next));
+  saveSkpListCache(next);
   if (target) {
     await persistSkpUpdate(target);
     pushNotification({
       targetRole: "Salesman",
-      title: `Verifikasi FC untuk SKP ${target.skpNumber}`,
-      body: `Status toko ${target.store}: ${target.status}.`,
+      title: approved
+        ? `Verifikasi FC untuk SKP ${target.skpNumber}`
+        : `Revisi Laporan SKP dari FC (${target.skpNumber})`,
+      body: approved
+        ? `Status toko ${target.store}: ${target.status}.`
+        : `FC (${actor.name}) mengembalikan laporan toko ${target.store} untuk revisi: "${
+            revisionNote?.trim() || "Mohon cek ulang bukti / laporan pelaksanaan."
+          }"`,
       moduleKey: "skp",
     });
     logAudit({
       actorName: actor.name,
       actorRole: actor.role,
-      action: "VERIFY_SKP_FC",
+      action: approved ? "VERIFY_SKP_FC" : "REVISE_SKP_FC_TO_SALESMAN",
       module: "SKP Otomatis",
-      detail: `${target.skpNumber} -> ${target.status}`,
+      detail: `${target.skpNumber} -> ${target.status}${revisionNote ? ` (${revisionNote})` : ""}`,
     });
   }
   notifyChange();
@@ -484,8 +1142,22 @@ export async function updateSkpClaim(
   id: string,
   actor: DemoAccount,
   payload: { claimStatus: "Belum" | "Sudah"; claimAmount?: number }
-): Promise<SkpDocument[]> {
+): Promise<{ success: boolean; list?: SkpDocument[]; error?: string }> {
   const current = await fetchSkpDocuments();
+  const existing = current.find((d) => d.id === id);
+  if (!existing) {
+    return { success: false, error: "Dokumen SKP tidak ditemukan." };
+  }
+  const lifecycle = getSkpPeriodLifecycle(existing);
+  if (!lifecycle.canClaim) {
+    return {
+      success: false,
+      error: lifecycle.isClaimExpired
+        ? `Batas waktu klaim (${lifecycle.claimDeadlineDays} hari setelah periode selesai) sudah terlewat.`
+        : `Update klaim baru bisa dilakukan setelah periode program selesai (${existing.periodEnd}). Saat ini masih ${lifecycle.countdownLabel.toLowerCase()}.`,
+    };
+  }
+
   let target: SkpDocument | undefined;
   const next = current.map((d) => {
     if (d.id !== id) return d;
@@ -496,15 +1168,36 @@ export async function updateSkpClaim(
     };
     return target;
   });
-  localStorage.setItem(SKP_STORAGE_KEY, JSON.stringify(next));
+  saveSkpListCache(next);
   if (target) {
     await persistSkpUpdate(target);
+    const amountSuffix = payload.claimAmount
+      ? ` (Rp ${payload.claimAmount.toLocaleString("id-ID")})`
+      : "";
+    // Notifikasi sesuai aturan Excel: Salesman (klaim tersimpan), HO/TS & FC (update klaim program selesai)
+    pushNotification({
+      targetRole: "Salesman",
+      targetUserCode: target.salesmanCode || actor.code || actor.username,
+      title: `Klaim SKP Tersimpan (${target.skpNumber})`,
+      body: `Status klaim toko ${target.store} tersimpan: ${payload.claimStatus}${amountSuffix}.`,
+      moduleKey: "skp",
+    });
     pushNotification({
       targetRole: "TS",
-      title: `Update Klaim SKP ${target.skpNumber}`,
-      body: `${actor.name} mengupdate klaim ${target.store}: ${payload.claimStatus}${
-        payload.claimAmount ? ` (Rp ${payload.claimAmount.toLocaleString("id-ID")})` : ""
-      }.`,
+      title: `Update Klaim Program Selesai (${target.skpNumber})`,
+      body: `${actor.name} mengupdate klaim toko ${target.store} (${target.city}): ${payload.claimStatus}${amountSuffix}.`,
+      moduleKey: "skp",
+    });
+    pushNotification({
+      targetRole: "KAM",
+      title: `Update Klaim Program Selesai (${target.skpNumber})`,
+      body: `${actor.name} mengupdate klaim toko ${target.store} (${target.city}): ${payload.claimStatus}${amountSuffix}.`,
+      moduleKey: "skp",
+    });
+    pushNotification({
+      targetRole: "FC",
+      title: `Update Klaim SKP (${target.skpNumber})`,
+      body: `${actor.name} mengupdate klaim toko ${target.store}: ${payload.claimStatus}${amountSuffix}.`,
       moduleKey: "skp",
     });
     logAudit({
@@ -516,7 +1209,7 @@ export async function updateSkpClaim(
     });
   }
   notifyChange();
-  return next;
+  return { success: true, list: next };
 }
 
 export async function requestAdditionalStore(
@@ -542,17 +1235,18 @@ export async function requestAdditionalStore(
     budgetAmount: Number(row.budgetAmount) || 0,
     ts: tsResolved.tsName,
     tsCode: tsResolved.tsCode,
-    salesman: account.name,
-    salesmanCode: account.code || account.username,
+    salesman: row.salesman || account.name,
+    salesmanCode: row.salesmanCode || account.code || account.username,
     selectedSkus: row.selectedSkus,
     status: "Pengajuan Toko Baru",
     claimStatus: "Belum",
+    claimDeadlineDays: row.claimDeadlineDays === undefined ? 30 : row.claimDeadlineDays,
     isAdditionalStore: true,
     createdAt: new Date().toISOString(),
   };
 
   const next = [newDoc, ...current];
-  localStorage.setItem(SKP_STORAGE_KEY, JSON.stringify(next));
+  saveSkpListCache(next);
 
   if (isSupabaseConfigured && supabase) {
     const { error } = await supabase.from("skp_documents").insert({
@@ -574,6 +1268,7 @@ export async function requestAdditionalStore(
       is_additional_store: true,
       status: newDoc.status,
       claim_status: newDoc.claimStatus,
+      program_status: serializeSkpMeta(newDoc),
       created_by_name: account.name,
     });
     if (error) {
@@ -582,9 +1277,16 @@ export async function requestAdditionalStore(
   }
 
   pushNotification({
+    targetRole: "Salesman",
+    targetUserCode: newDoc.salesmanCode,
+    title: `Pengajuan Tambah Toko Diterima (${newDoc.skpNumber})`,
+    body: `Pengajuan toko tambahan ${newDoc.store} (${newDoc.city}) diterima sistem dan menunggu review FC.`,
+    moduleKey: "skp",
+  });
+  pushNotification({
     targetRole: "FC",
-    title: `Pengajuan Tambah Toko Program (${newDoc.store})`,
-    body: `${account.name} mengajukan tambahan toko ${newDoc.store} (${newDoc.city}). Menunggu review FC.`,
+    title: `Request Tambah Toko Program (${newDoc.skpNumber})`,
+    body: `${account.name} mengajukan tambahan toko ${newDoc.store} (${newDoc.city}). Menunggu review & approval FC.`,
     moduleKey: "skp",
   });
   logAudit({
@@ -601,37 +1303,68 @@ export async function requestAdditionalStore(
 export async function approveAdditionalStore(
   id: string,
   actor: DemoAccount,
-  approved: boolean
+  approved: boolean,
+  rejectReason?: string
 ): Promise<SkpDocument[]> {
   const current = await fetchSkpDocuments();
   let target: SkpDocument | undefined;
   const next = current.map((d) => {
     if (d.id !== id) return d;
+    const nextHistory = [...(d.revisionHistory || [])];
+    if (!approved && rejectReason?.trim()) {
+      nextHistory.push({
+        id: `rev-${Date.now()}`,
+        at: new Date().toISOString(),
+        actorName: actor.name,
+        actorRole: actor.role,
+        stage: "FC_TO_SALESMAN",
+        stageLabel: "Pengajuan Toko Tambahan Ditolak FC",
+        note: rejectReason.trim(),
+        fromStatus: d.status,
+        toStatus: "Ditolak FC",
+      });
+    }
     target = {
       ...d,
       status: approved ? "Menunggu TTD TS" : "Ditolak FC",
+      revisionHistory: nextHistory,
     };
     return target;
   });
-  localStorage.setItem(SKP_STORAGE_KEY, JSON.stringify(next));
+  saveSkpListCache(next);
   if (target) {
     await persistSkpUpdate(target);
-    pushNotification({
-      targetRole: approved ? "TS" : "Salesman",
-      title: approved
-        ? `SKP Toko Tambahan Disetujui FC (${target.skpNumber})`
-        : `Pengajuan Toko Tambahan Ditolak (${target.store})`,
-      body: approved
-        ? `Toko ${target.store} (${target.city}) disetujui FC dan menunggu TTD TS (${target.ts}).`
-        : `Pengajuan toko ${target.store} ditolak oleh FC.`,
-      moduleKey: "skp",
-    });
+    if (approved) {
+      pushNotification({
+        targetRole: "TS",
+        title: `SKP Tambahan Menunggu TTD TS (${target.skpNumber})`,
+        body: `Toko tambahan ${target.store} (${target.city}) disetujui FC dan menunggu TTD TS (${target.ts}).`,
+        moduleKey: "skp",
+      });
+      pushNotification({
+        targetRole: "Salesman",
+        targetUserCode: target.salesmanCode,
+        title: `Pengajuan Toko Tambahan Disetujui FC (${target.skpNumber})`,
+        body: `Toko ${target.store} disetujui FC dan sedang dikirim ke ${target.ts} untuk TTD.`,
+        moduleKey: "skp",
+      });
+    } else {
+      pushNotification({
+        targetRole: "Salesman",
+        targetUserCode: target.salesmanCode,
+        title: `Pengajuan Toko Tambahan Ditolak (${target.skpNumber})`,
+        body: rejectReason?.trim()
+          ? `Pengajuan toko ${target.store} ditolak FC: "${rejectReason.trim()}"`
+          : `Pengajuan toko ${target.store} ditolak oleh FC.`,
+        moduleKey: "skp",
+      });
+    }
     logAudit({
       actorName: actor.name,
       actorRole: actor.role,
       action: approved ? "APPROVE_ADD_STORE" : "REJECT_ADD_STORE",
       module: "SKP Otomatis",
-      detail: `${target.store} -> ${target.status}`,
+      detail: `${target.store} -> ${target.status}${rejectReason ? ` (${rejectReason})` : ""}`,
     });
   }
   notifyChange();

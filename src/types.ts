@@ -15,7 +15,6 @@ export type ModuleKey =
   | "leave"
   | "skp"
   | "programs"
-  | "sellout"
   | "expenses"
   | "violations"
   | "reports"
@@ -156,6 +155,7 @@ export type SkpProgramType = "Rafraksi" | "Promo Fund" | "Visibility" | "Rebate"
 
 export type SkpStatus =
   | "Draft FC"
+  | "Revisi dari TS"
   | "Pengajuan Toko Baru"
   | "Menunggu TTD TS"
   | "Sudah TTD"
@@ -163,6 +163,48 @@ export type SkpStatus =
   | "Program Jalan"
   | "Program Tidak Jalan"
   | "Ditolak FC";
+
+export type SkpRevisionStage =
+  | "TS_TO_FC"
+  | "FC_RESUBMIT_TS"
+  | "FC_TO_SALESMAN"
+  | "SALESMAN_RESUBMIT";
+
+export interface SkpRevisionFieldDiff {
+  field: string;
+  before: string;
+  after: string;
+}
+
+export interface SkpRevisionFileRef {
+  id: string;
+  key: string;
+  name: string;
+}
+
+export interface SkpRevisionEntry {
+  id: string;
+  at: string;
+  actorName: string;
+  actorRole: string;
+  stage: SkpRevisionStage;
+  stageLabel: string;
+  note: string;
+  fromStatus?: SkpStatus;
+  toStatus?: SkpStatus;
+  fieldChanges?: SkpRevisionFieldDiff[];
+  beforeFiles?: SkpRevisionFileRef[];
+  afterFiles?: SkpRevisionFileRef[];
+  beforeSnapshot?: Record<string, string>;
+}
+
+export interface SkpProofFile {
+  id: string;
+  key: string;
+  name: string;
+  dataUrl?: string;
+  uploadedAt?: string;
+}
 
 export interface SkpDocument {
   id: string;
@@ -185,18 +227,64 @@ export interface SkpDocument {
   status: SkpStatus;
   claimStatus: "Belum" | "Sudah";
   claimAmount?: number;
+  /** Batas maksimal klaim (hari setelah periode selesai). null = tidak ada batas klaim. */
+  claimDeadlineDays?: number | null;
   notRunningReason?: string;
   isAdditionalStore?: boolean;
   tsSignature?: string;
   tsSignedAt?: string;
   signedProofKey?: string;
   signedProofName?: string;
+  signedProofDataUrl?: string;
+  signedProofFiles?: SkpProofFile[];
+  archivedProofFiles?: SkpProofFile[];
   fcVerified?: boolean;
+  revisionHistory?: SkpRevisionEntry[];
+  createdAt?: string;
+}
+
+export interface ProgramTrackerPhoto {
+  id: string;
+  key: string;
+  name: string;
+  dataUrl?: string;
+  uploadedAt?: string;
+}
+
+export interface ProgramTrackerRevisionEntry {
+  id: string;
+  at: string;
+  actorName: string;
+  actorRole: string;
+  stage: "FC_TO_MANPOWER" | "MANPOWER_RESUBMIT";
+  stageLabel: string;
+  note: string;
+  beforePhotos?: Array<{ id: string; key: string; name: string }>;
+  afterPhotos?: Array<{ id: string; key: string; name: string }>;
+}
+
+export interface ProgramTrackerTask {
+  id: string;
+  title: string;
+  programType: string;
+  periodStart: string;
+  periodEnd: string;
+  budgetAmount: number;
+  city: string;
+  tsName: string;
+  targetStore: string;
+  targetRoles: OperationalRole[];
+  skpNumber?: string;
+  isAutoFromSkp?: boolean;
+  createdByName?: string;
   createdAt?: string;
 }
 
 export interface ProgramTrackerItem {
   id: string;
+  taskId?: string;
+  skpNumber?: string;
+  reportDate?: string;
   store: string;
   owner: string;
   ownerCode?: string;
@@ -210,9 +298,14 @@ export interface ProgramTrackerItem {
   targetRoles?: OperationalRole[];
   status: "Jalan" | "Tidak Jalan";
   verificationStatus?: "Menunggu Verifikasi" | "Terverifikasi" | "Revisi";
+  verifiedBy?: string;
+  verifiedAt?: string;
   claim: "Sudah" | "Belum" | "—";
   photos: string[];
   photoKeys?: string[];
+  photoFiles?: ProgramTrackerPhoto[];
+  archivedPhotoFiles?: ProgramTrackerPhoto[];
+  revisionHistory?: ProgramTrackerRevisionEntry[];
   notes: string;
   lastUpdated: string;
 }

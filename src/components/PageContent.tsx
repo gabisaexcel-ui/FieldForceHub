@@ -46,7 +46,6 @@ import { LeaveModule } from "./modules/LeaveModule";
 import { MasterDataModule } from "./modules/MasterDataModule";
 import { ProgramsModule } from "./modules/ProgramsModule";
 import { ReportsModule } from "./modules/ReportsModule";
-import { SellOutModule } from "./modules/SellOutModule";
 import { SettingsModule } from "./modules/SettingsModule";
 import { SkpModule } from "./modules/SkpModule";
 import { ViolationsModule } from "./modules/ViolationsModule";
@@ -795,9 +794,6 @@ export function PageContent({ active, account, onToast, onNavigate, onAccountCha
   }
   if (active === "programs") {
     return <ProgramsModule account={account} onToast={onToast} />;
-  }
-  if (active === "sellout") {
-    return <SellOutModule account={account} onToast={onToast} />;
   }
   if (active === "expenses") {
     return <ExpensesModule account={account} onToast={onToast} />;

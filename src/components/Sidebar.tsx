@@ -28,7 +28,6 @@ const icons: Record<ModuleKey, typeof LayoutDashboard> = {
   leave: ClipboardCheck,
   skp: FileSignature,
   programs: BarChart3,
-  sellout: PackageSearch,
   expenses: CircleDollarSign,
   violations: ShieldAlert,
   reports: FileBarChart,
