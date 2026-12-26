@@ -1081,11 +1081,11 @@ export function ReportsModule({
       {tab === "personal" ? (
         <>
           <div className="table-controls-bar">
-            <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+            <div className="rekap-filter-controls">
               <User size={16} className="text-blue" />
               <strong>Subjek Laporan:</strong>
               {canInspectOthers ? (
-                <div style={{ minWidth: 270, flex: "0 1 320px" }}>
+                <div className="rekap-filter-employee">
                   <SearchableSelect
                     compact
                     value={selectedUserCode}
@@ -1554,13 +1554,13 @@ export function ReportsModule({
       ) : (
         <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
           {/* Filter Cakupan Export: FC/Admin pilih Multiple Area & Multiple Karyawan; Non-FC terkunci ke data sendiri */}
-          <div className="table-controls-bar" style={{ flexWrap: "wrap", gap: 10 }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", flex: "1 1 460px" }}>
+          <div className="table-controls-bar rekap-controls-bar">
+            <div className="rekap-filter-controls">
               <User size={16} className="text-blue" />
               <strong>Filter Export:</strong>
               {isFcOrAdmin ? (
                 <>
-                  <div style={{ minWidth: 205, flex: "0 1 240px" }}>
+                  <div className="rekap-filter-area">
                     <SearchableMultiSelect
                       compact
                       icon={<MapPin size={13} />}
@@ -1573,7 +1573,7 @@ export function ReportsModule({
                       options={exportAreaOptions.map((a) => ({ value: a, label: a }))}
                     />
                   </div>
-                  <div style={{ minWidth: 240, flex: "0 1 290px" }}>
+                  <div className="rekap-filter-employee">
                     <SearchableMultiSelect
                       compact
                       values={exportEmployees}
@@ -1679,7 +1679,7 @@ export function ReportsModule({
               border: "1px solid #bfdbfe",
             }}
           >
-            <div style={{ display: "flex", alignItems: "flex-start", gap: 12, flex: "1 1 360px" }}>
+            <div style={{ display: "flex", alignItems: "flex-start", gap: 12, flex: "1 1 280px", minWidth: 0 }}>
               <div
                 style={{
                   width: 40,

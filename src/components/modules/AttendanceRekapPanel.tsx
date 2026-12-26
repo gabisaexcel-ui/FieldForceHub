@@ -589,9 +589,9 @@ export function AttendanceRekapPanel({
       </div>
 
       {/* Filter Bar: Dropdown search nama karyawan + Filter Area + multiple filter divisi (FC & Admin) */}
-      <div className="table-controls-bar" style={{ flexWrap: "wrap", gap: 10, alignItems: "center" }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", flex: "1 1 360px" }}>
-          <div style={{ minWidth: 230, flex: "1 1 240px", maxWidth: 290 }}>
+      <div className="table-controls-bar rekap-controls-bar">
+        <div className="rekap-filter-controls">
+          <div className="rekap-filter-employee">
             <SearchableEmployeeSelect
               options={employeeOptions}
               value={selectedEmployee}
@@ -605,7 +605,7 @@ export function AttendanceRekapPanel({
             />
           </div>
 
-          <div style={{ minWidth: 185, flex: "0 1 210px" }}>
+          <div className="rekap-filter-area">
             <SearchableSelect
               compact
               clearable

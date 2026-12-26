@@ -43,6 +43,7 @@ import {
   resolveUserOffDatesForMonth,
 } from "../../lib/masterDataService";
 import { fetchViolations } from "../../lib/violationService";
+import { getMediaLocally, getR2MediaUrl } from "../../lib/mediaStorageService";
 import type {
   DemoAccount,
   HolidayItem,
@@ -275,6 +276,14 @@ export function DashboardModule({
   const [personDetailTab, setPersonDetailTab] = useState<PersonDetailTab>("all_att");
   const [personDetailSearch, setPersonDetailSearch] = useState("");
   const [personDetailPage, setPersonDetailPage] = useState(1);
+
+  // State Modal Preview Bukti (foto selfie / lampiran SKD / bukti Adjustment / surat TTD)
+  const [proofPreview, setProofPreview] = useState<{
+    title: string;
+    subtitle: string;
+    url: string;
+    isPdf: boolean;
+  } | null>(null);
 
   const [manpowerList, setManpowerList] = useState<DemoAccount[]>([]);
   const [todayAttendance, setTodayAttendance] = useState<LiveAttendanceItem[]>([]);
@@ -933,6 +942,83 @@ export function DashboardModule({
         isSamePerson(account, { userCode: v.userCode, name: v.employee })
       ).length,
     [violations, account, isSamePerson]
+  );
+
+  // Helper cek & buka bukti file terupload pada presensi (selfie / bukti adjustment terkait) atau pengajuan cuti/SKD/adjustment
+  const getAttendanceProofSource = useCallback(
+    (att: LiveAttendanceItem): { rawKey?: string; fallbackUrl?: string; title: string; subtitle: string } | null => {
+      const adjMatch = (att.note || "").match(/\b(ADJ-[A-Z0-9-]+)\b/i);
+      if (adjMatch) {
+        const adjId = adjMatch[1].toUpperCase();
+        const linked = leaves.find((l) => l.id.toUpperCase() === adjId);
+        const linkedKey = linked?.evidenceKey || linked?.hoSignedFileKey;
+        const linkedUrl = linked?.evidenceDataUrl || linked?.evidenceUrl || linked?.hoSignedFileDataUrl;
+        if (linkedKey || linkedUrl) {
+          return {
+            rawKey: linkedKey,
+            fallbackUrl: linkedUrl,
+            title: `Bukti ${adjId} — ${att.name}`,
+            subtitle: `${att.workDate || "-"} • ${att.checkInFull || att.checkIn} WIB`,
+          };
+        }
+      }
+      if (att.selfiePath && att.selfiePath.trim() && att.selfiePath !== "-") {
+        return {
+          rawKey: att.selfiePath,
+          fallbackUrl: att.selfiePath.startsWith("http") || att.selfiePath.startsWith("data:") ? att.selfiePath : undefined,
+          title: `Bukti Presensi — ${att.name}`,
+          subtitle: `${att.workDate || "-"} • ${att.checkInFull || att.checkIn} WIB (${att.area})`,
+        };
+      }
+      return null;
+    },
+    [leaves]
+  );
+
+  const getLeaveProofSource = useCallback(
+    (lv: LeaveRequest): { rawKey?: string; fallbackUrl?: string; title: string; subtitle: string } | null => {
+      const rawKey = lv.evidenceKey || lv.hoSignedFileKey;
+      const fallbackUrl = lv.evidenceDataUrl || lv.evidenceUrl || lv.hoSignedFileDataUrl;
+      if (!rawKey && !fallbackUrl) return null;
+      return {
+        rawKey,
+        fallbackUrl,
+        title: `Bukti ${lv.id} (${lv.typeLabel}) — ${lv.employee}`,
+        subtitle: `${lv.dates} • ${lv.status}`,
+      };
+    },
+    []
+  );
+
+  const openProofModal = useCallback(
+    async (src: { rawKey?: string; fallbackUrl?: string; title: string; subtitle: string }) => {
+      let resolvedUrl: string | null = null;
+      if (src.rawKey) {
+        resolvedUrl = await getMediaLocally(src.rawKey);
+        if (!resolvedUrl) {
+          resolvedUrl = getR2MediaUrl(src.rawKey);
+        }
+      }
+      if (!resolvedUrl && src.fallbackUrl) {
+        resolvedUrl =
+          src.fallbackUrl.startsWith("data:") || src.fallbackUrl.startsWith("http") || src.fallbackUrl.startsWith("/api/")
+            ? src.fallbackUrl
+            : getR2MediaUrl(src.fallbackUrl);
+      }
+      if (!resolvedUrl) {
+        onToast("File bukti tidak ditemukan atau belum tersedia.");
+        return;
+      }
+      const lower = `${resolvedUrl} ${src.rawKey || ""}`.toLowerCase();
+      const isPdf = lower.includes("application/pdf") || lower.includes(".pdf");
+      setProofPreview({
+        title: src.title,
+        subtitle: src.subtitle,
+        url: resolvedUrl,
+        isPdf,
+      });
+    },
+    [onToast]
   );
 
   const handleResetFilters = () => {
@@ -1803,57 +1889,76 @@ export function DashboardModule({
                       <th>Jam Check-In</th>
                       <th>Status</th>
                       <th>GPS</th>
-                      <th>Catatan</th>
+                      <th style={{ minWidth: 280 }}>Catatan</th>
+                      <th style={{ textAlign: "center" }}>Bukti</th>
                     </tr>
                   </thead>
                   <tbody>
                     {drilldownPagedAttendance.length === 0 ? (
                       <tr>
-                        <td colSpan={9} style={{ textAlign: "center", padding: 28 }} className="muted-text">
+                        <td colSpan={10} style={{ textAlign: "center", padding: 28 }} className="muted-text">
                           Tidak ada data presensi yang cocok dengan filter ini.
                         </td>
                       </tr>
                     ) : (
-                      drilldownPagedAttendance.map((att, idx) => (
-                        <tr key={att.id || `${att.name}-${att.checkInAt}-${idx}`}>
-                          <td className="muted-text">{(modalPage - 1) * PAGE_SIZE + idx + 1}</td>
-                          <td><strong>{att.name}</strong></td>
-                          <td>
-                            <span className={`role-tag-pill ${att.role.toLowerCase()}`}>
-                              {att.role}
-                            </span>
-                          </td>
-                          <td>{att.area}</td>
-                          <td>{att.workDate || "-"}</td>
-                          <td><strong>{att.checkInFull || att.checkIn} WIB</strong></td>
-                          <td>
-                            <span className={`status-badge-custom ${getAttendanceStatusKey(att)}`}>
-                              {att.status}
-                            </span>
-                          </td>
-                          <td>
-                            {att.latitude != null && att.longitude != null ? (
-                              <a
-                                href={`https://www.google.com/maps?q=${att.latitude},${att.longitude}`}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="gps-table-link"
-                              >
-                                <MapPin size={12} />
-                                <span>
-                                  {att.latitude.toFixed(4)}, {att.longitude.toFixed(4)}
-                                </span>
-                                <ExternalLink size={10} />
-                              </a>
-                            ) : (
-                              <span className="muted-text">-</span>
-                            )}
-                          </td>
-                          <td style={{ maxWidth: 240 }}>
-                            <div className="cell-text-wrap">{att.note || "-"}</div>
-                          </td>
-                        </tr>
-                      ))
+                      drilldownPagedAttendance.map((att, idx) => {
+                        const proof = getAttendanceProofSource(att);
+                        return (
+                          <tr key={att.id || `${att.name}-${att.checkInAt}-${idx}`}>
+                            <td className="muted-text">{(modalPage - 1) * PAGE_SIZE + idx + 1}</td>
+                            <td style={{ whiteSpace: "nowrap" }}><strong>{att.name}</strong></td>
+                            <td>
+                              <span className={`role-tag-pill ${att.role.toLowerCase()}`}>
+                                {att.role}
+                              </span>
+                            </td>
+                            <td style={{ whiteSpace: "nowrap" }}>{att.area}</td>
+                            <td style={{ whiteSpace: "nowrap" }}>{att.workDate || "-"}</td>
+                            <td style={{ whiteSpace: "nowrap" }}><strong>{att.checkInFull || att.checkIn} WIB</strong></td>
+                            <td style={{ whiteSpace: "nowrap" }}>
+                              <span className={`status-badge-custom ${getAttendanceStatusKey(att)}`}>
+                                {att.status}
+                              </span>
+                            </td>
+                            <td style={{ whiteSpace: "nowrap" }}>
+                              {att.latitude != null && att.longitude != null ? (
+                                <a
+                                  href={`https://www.google.com/maps?q=${att.latitude},${att.longitude}`}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="gps-table-link"
+                                >
+                                  <MapPin size={12} />
+                                  <span>
+                                    {att.latitude.toFixed(4)}, {att.longitude.toFixed(4)}
+                                  </span>
+                                  <ExternalLink size={10} />
+                                </a>
+                              ) : (
+                                <span className="muted-text">-</span>
+                              )}
+                            </td>
+                            <td style={{ minWidth: 280, maxWidth: 440 }}>
+                              <div className="cell-text-wrap" style={{ lineHeight: 1.45 }}>{att.note || "-"}</div>
+                            </td>
+                            <td style={{ textAlign: "center", whiteSpace: "nowrap" }}>
+                              {proof ? (
+                                <button
+                                  type="button"
+                                  className="btn-soft-action"
+                                  style={{ height: 28, padding: "0 10px", fontSize: 11.5 }}
+                                  onClick={() => void openProofModal(proof)}
+                                  title="Lihat bukti file terupload"
+                                >
+                                  <Eye size={13} /> Lihat
+                                </button>
+                              ) : (
+                                <span className="muted-text">-</span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })
                     )}
                   </tbody>
                 </table>
@@ -1869,43 +1974,62 @@ export function DashboardModule({
                       <th>Tanggal / Periode</th>
                       <th>Hari Efektif</th>
                       <th>Status</th>
-                      <th>Alasan</th>
+                      <th style={{ minWidth: 260 }}>Alasan</th>
+                      <th style={{ textAlign: "center" }}>Bukti</th>
                     </tr>
                   </thead>
                   <tbody>
                     {drilldownPagedLeaves.length === 0 ? (
                       <tr>
-                        <td colSpan={9} style={{ textAlign: "center", padding: 28 }} className="muted-text">
+                        <td colSpan={10} style={{ textAlign: "center", padding: 28 }} className="muted-text">
                           Belum ada data {DRILLDOWN_TITLES[drilldownModal.kind].replace("Detail Data ", "")} yang cocok.
                         </td>
                       </tr>
                     ) : (
-                      drilldownPagedLeaves.map((lv, idx) => (
-                        <tr key={lv.id}>
-                          <td className="muted-text">{(modalPage - 1) * PAGE_SIZE + idx + 1}</td>
-                          <td><strong>{lv.id}</strong></td>
-                          <td><strong>{lv.employee}</strong></td>
-                          <td>
-                            <span className={`role-tag-pill ${lv.role.toLowerCase()}`}>
-                              {lv.role}
-                            </span>
-                          </td>
-                          <td>{lv.area}</td>
-                          <td>
-                            <div>{lv.dates}</div>
-                            {lv.type === "adjustment" && lv.adjustmentTime && (
-                              <small style={{ color: "#1d4ed8", fontWeight: 600 }}>
-                                Jam {lv.adjustmentTime} WIB
-                              </small>
-                            )}
-                          </td>
-                          <td><strong>{lv.days} hr</strong></td>
-                          <td><StatusBadge status={lv.status} /></td>
-                          <td style={{ maxWidth: 240 }}>
-                            <div className="cell-text-wrap">{lv.reason || "-"}</div>
-                          </td>
-                        </tr>
-                      ))
+                      drilldownPagedLeaves.map((lv, idx) => {
+                        const proof = getLeaveProofSource(lv);
+                        return (
+                          <tr key={lv.id}>
+                            <td className="muted-text">{(modalPage - 1) * PAGE_SIZE + idx + 1}</td>
+                            <td style={{ whiteSpace: "nowrap" }}><strong>{lv.id}</strong></td>
+                            <td style={{ whiteSpace: "nowrap" }}><strong>{lv.employee}</strong></td>
+                            <td>
+                              <span className={`role-tag-pill ${lv.role.toLowerCase()}`}>
+                                {lv.role}
+                              </span>
+                            </td>
+                            <td style={{ whiteSpace: "nowrap" }}>{lv.area}</td>
+                            <td style={{ whiteSpace: "nowrap" }}>
+                              <div>{lv.dates}</div>
+                              {lv.type === "adjustment" && lv.adjustmentTime && (
+                                <small style={{ color: "#1d4ed8", fontWeight: 600 }}>
+                                  Jam {lv.adjustmentTime} WIB
+                                </small>
+                              )}
+                            </td>
+                            <td style={{ whiteSpace: "nowrap" }}><strong>{lv.days} hr</strong></td>
+                            <td style={{ whiteSpace: "nowrap" }}><StatusBadge status={lv.status} /></td>
+                            <td style={{ minWidth: 260, maxWidth: 420 }}>
+                              <div className="cell-text-wrap" style={{ lineHeight: 1.45 }}>{lv.reason || "-"}</div>
+                            </td>
+                            <td style={{ textAlign: "center", whiteSpace: "nowrap" }}>
+                              {proof ? (
+                                <button
+                                  type="button"
+                                  className="btn-soft-action"
+                                  style={{ height: 28, padding: "0 10px", fontSize: 11.5 }}
+                                  onClick={() => void openProofModal(proof)}
+                                  title="Lihat bukti file terupload"
+                                >
+                                  <Eye size={13} /> Lihat
+                                </button>
+                              ) : (
+                                <span className="muted-text">-</span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })
                     )}
                   </tbody>
                 </table>
@@ -2016,53 +2140,72 @@ export function DashboardModule({
                       <th>Status</th>
                       <th>Area</th>
                       <th>GPS</th>
-                      <th>Catatan</th>
+                      <th style={{ minWidth: 280 }}>Catatan</th>
+                      <th style={{ textAlign: "center" }}>Bukti</th>
                     </tr>
                   </thead>
                   <tbody>
                     {personDetailData.filteredAtt.length === 0 ? (
                       <tr>
-                        <td colSpan={7} style={{ textAlign: "center", padding: 26 }} className="muted-text">
+                        <td colSpan={8} style={{ textAlign: "center", padding: 26 }} className="muted-text">
                           Tidak ada data presensi pada kategori status ini.
                         </td>
                       </tr>
                     ) : (
                       personDetailData.filteredAtt
                         .slice((personDetailPage - 1) * PAGE_SIZE, personDetailPage * PAGE_SIZE)
-                        .map((att, idx) => (
-                          <tr key={att.id || `${att.workDate}-${att.checkInAt}-${idx}`}>
-                            <td className="muted-text">{(personDetailPage - 1) * PAGE_SIZE + idx + 1}</td>
-                            <td><strong>{att.workDate || "-"}</strong></td>
-                            <td><strong>{att.checkInFull || att.checkIn} WIB</strong></td>
-                            <td>
-                              <span className={`status-badge-custom ${getAttendanceStatusKey(att)}`}>
-                                {att.status}
-                              </span>
-                            </td>
-                            <td>{att.area}</td>
-                            <td>
-                              {att.latitude != null && att.longitude != null ? (
-                                <a
-                                  href={`https://www.google.com/maps?q=${att.latitude},${att.longitude}`}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="gps-table-link"
-                                >
-                                  <MapPin size={12} />
-                                  <span>
-                                    {att.latitude.toFixed(4)}, {att.longitude.toFixed(4)}
-                                  </span>
-                                  <ExternalLink size={10} />
-                                </a>
-                              ) : (
-                                <span className="muted-text">-</span>
-                              )}
-                            </td>
-                            <td style={{ maxWidth: 260 }}>
-                              <div className="cell-text-wrap">{att.note || "-"}</div>
-                            </td>
-                          </tr>
-                        ))
+                        .map((att, idx) => {
+                          const proof = getAttendanceProofSource(att);
+                          return (
+                            <tr key={att.id || `${att.workDate}-${att.checkInAt}-${idx}`}>
+                              <td className="muted-text">{(personDetailPage - 1) * PAGE_SIZE + idx + 1}</td>
+                              <td style={{ whiteSpace: "nowrap" }}><strong>{att.workDate || "-"}</strong></td>
+                              <td style={{ whiteSpace: "nowrap" }}><strong>{att.checkInFull || att.checkIn} WIB</strong></td>
+                              <td style={{ whiteSpace: "nowrap" }}>
+                                <span className={`status-badge-custom ${getAttendanceStatusKey(att)}`}>
+                                  {att.status}
+                                </span>
+                              </td>
+                              <td style={{ whiteSpace: "nowrap" }}>{att.area}</td>
+                              <td style={{ whiteSpace: "nowrap" }}>
+                                {att.latitude != null && att.longitude != null ? (
+                                  <a
+                                    href={`https://www.google.com/maps?q=${att.latitude},${att.longitude}`}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="gps-table-link"
+                                  >
+                                    <MapPin size={12} />
+                                    <span>
+                                      {att.latitude.toFixed(4)}, {att.longitude.toFixed(4)}
+                                    </span>
+                                    <ExternalLink size={10} />
+                                  </a>
+                                ) : (
+                                  <span className="muted-text">-</span>
+                                )}
+                              </td>
+                              <td style={{ minWidth: 280, maxWidth: 440 }}>
+                                <div className="cell-text-wrap" style={{ lineHeight: 1.45 }}>{att.note || "-"}</div>
+                              </td>
+                              <td style={{ textAlign: "center", whiteSpace: "nowrap" }}>
+                                {proof ? (
+                                  <button
+                                    type="button"
+                                    className="btn-soft-action"
+                                    style={{ height: 28, padding: "0 10px", fontSize: 11.5 }}
+                                    onClick={() => void openProofModal(proof)}
+                                    title="Lihat bukti file terupload"
+                                  >
+                                    <Eye size={13} /> Lihat
+                                  </button>
+                                ) : (
+                                  <span className="muted-text">-</span>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })
                     )}
                   </tbody>
                 </table>
@@ -2076,39 +2219,58 @@ export function DashboardModule({
                       <th>Tanggal / Periode</th>
                       <th>Hari Efektif</th>
                       <th>Status</th>
-                      <th>Alasan</th>
+                      <th style={{ minWidth: 260 }}>Alasan</th>
+                      <th style={{ textAlign: "center" }}>Bukti</th>
                     </tr>
                   </thead>
                   <tbody>
                     {personDetailData.filteredLv.length === 0 ? (
                       <tr>
-                        <td colSpan={7} style={{ textAlign: "center", padding: 26 }} className="muted-text">
+                        <td colSpan={8} style={{ textAlign: "center", padding: 26 }} className="muted-text">
                           Tidak ada pengajuan pada kategori ini di periode {periodDisplayLabel}.
                         </td>
                       </tr>
                     ) : (
                       personDetailData.filteredLv
                         .slice((personDetailPage - 1) * PAGE_SIZE, personDetailPage * PAGE_SIZE)
-                        .map((lv, idx) => (
-                          <tr key={lv.id}>
-                            <td className="muted-text">{(personDetailPage - 1) * PAGE_SIZE + idx + 1}</td>
-                            <td><strong>{lv.id}</strong></td>
-                            <td><span className="leave-type-chip">{lv.typeLabel}</span></td>
-                            <td>
-                              <div>{lv.dates}</div>
-                              {lv.type === "adjustment" && lv.adjustmentTime && (
-                                <small style={{ color: "#1d4ed8", fontWeight: 600 }}>
-                                  Jam {lv.adjustmentTime} WIB
-                                </small>
-                              )}
-                            </td>
-                            <td><strong>{lv.days} hr</strong></td>
-                            <td><StatusBadge status={lv.status} /></td>
-                            <td style={{ maxWidth: 260 }}>
-                              <div className="cell-text-wrap">{lv.reason || "-"}</div>
-                            </td>
-                          </tr>
-                        ))
+                        .map((lv, idx) => {
+                          const proof = getLeaveProofSource(lv);
+                          return (
+                            <tr key={lv.id}>
+                              <td className="muted-text">{(personDetailPage - 1) * PAGE_SIZE + idx + 1}</td>
+                              <td style={{ whiteSpace: "nowrap" }}><strong>{lv.id}</strong></td>
+                              <td style={{ whiteSpace: "nowrap" }}><span className="leave-type-chip">{lv.typeLabel}</span></td>
+                              <td style={{ whiteSpace: "nowrap" }}>
+                                <div>{lv.dates}</div>
+                                {lv.type === "adjustment" && lv.adjustmentTime && (
+                                  <small style={{ color: "#1d4ed8", fontWeight: 600 }}>
+                                    Jam {lv.adjustmentTime} WIB
+                                  </small>
+                                )}
+                              </td>
+                              <td style={{ whiteSpace: "nowrap" }}><strong>{lv.days} hr</strong></td>
+                              <td style={{ whiteSpace: "nowrap" }}><StatusBadge status={lv.status} /></td>
+                              <td style={{ minWidth: 260, maxWidth: 420 }}>
+                                <div className="cell-text-wrap" style={{ lineHeight: 1.45 }}>{lv.reason || "-"}</div>
+                              </td>
+                              <td style={{ textAlign: "center", whiteSpace: "nowrap" }}>
+                                {proof ? (
+                                  <button
+                                    type="button"
+                                    className="btn-soft-action"
+                                    style={{ height: 28, padding: "0 10px", fontSize: 11.5 }}
+                                    onClick={() => void openProofModal(proof)}
+                                    title="Lihat bukti file terupload"
+                                  >
+                                    <Eye size={13} /> Lihat
+                                  </button>
+                                ) : (
+                                  <span className="muted-text">-</span>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })
                     )}
                   </tbody>
                 </table>
@@ -2131,6 +2293,94 @@ export function DashboardModule({
                 type="button"
                 className="btn-secondary"
                 onClick={() => setPersonDetailTarget(null)}
+              >
+                Tutup
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* =====================================================================
+          MODAL 3: PREVIEW BUKTI FILE (FOTO SELFIE / LAMPIRAN ADJUSTMENT / SKD)
+         ===================================================================== */}
+      {proofPreview && (
+        <div
+          className="modal-backdrop"
+          style={{ zIndex: 1300 }}
+          onClick={() => setProofPreview(null)}
+        >
+          <div
+            className="modal-card"
+            style={{ width: "min(760px, 94vw)", maxHeight: "90vh", display: "flex", flexDirection: "column" }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="modal-head">
+              <div>
+                <h3 style={{ margin: 0 }}>{proofPreview.title}</h3>
+                <small className="muted-text">{proofPreview.subtitle}</small>
+              </div>
+              <button
+                type="button"
+                className="close-btn"
+                onClick={() => setProofPreview(null)}
+                aria-label="Tutup preview bukti"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div
+              style={{
+                flex: 1,
+                overflow: "auto",
+                display: "flex",
+                justifyContent: "center",
+                alignItems: "center",
+                background: "#f8fafc",
+                borderRadius: 12,
+                border: "1px solid #e2e8f0",
+                padding: 12,
+                minHeight: 240,
+              }}
+            >
+              {proofPreview.isPdf ? (
+                <iframe
+                  src={proofPreview.url}
+                  title={proofPreview.title}
+                  style={{ width: "100%", height: "64vh", border: "none", borderRadius: 8 }}
+                />
+              ) : (
+                <img
+                  src={proofPreview.url}
+                  alt={proofPreview.title}
+                  style={{
+                    maxWidth: "100%",
+                    maxHeight: "66vh",
+                    width: "auto",
+                    height: "auto",
+                    objectFit: "contain",
+                    borderRadius: 8,
+                    display: "block",
+                  }}
+                />
+              )}
+            </div>
+
+            <div className="modal-foot" style={{ marginTop: 12, justifyContent: "space-between" }}>
+              <a
+                href={proofPreview.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn-soft-action"
+                style={{ textDecoration: "none" }}
+              >
+                <ExternalLink size={14} /> Buka di Tab Baru
+              </a>
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => setProofPreview(null)}
               >
                 Tutup
               </button>
