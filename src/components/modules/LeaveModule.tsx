@@ -10,6 +10,8 @@ import {
   FileText,
   Info,
   Plus,
+  RotateCcw,
+  Send,
   ShieldAlert,
   Trash2,
   Upload,
@@ -65,6 +67,7 @@ import type {
   LeaveType,
   WeeklyOffSchedule,
 } from "../../types";
+import { appConfirm } from "../AppDialog";
 import { SearchableSelect } from "../SearchableSelect";
 import { StatusBadge } from "../StatusBadge";
 
@@ -374,7 +377,7 @@ export function LeaveModule({
   const swapValidationError = useMemo(() => {
     if (leaveType !== "off_swap") return null;
     if (myScheduledOffOptions.length === 0 || !swapOriginalDate) {
-      return "Jadwal libur mingguan (OFF) Anda belum diatur oleh FC di Master Data -> Jadwal Libur & Holiday.";
+      return "Jadwal libur mingguan (OFF) Anda belum diatur oleh FC di Setting -> Jadwal Libur & Holiday.";
     }
     if (swapOriginalDate && swapTargetDate && swapOriginalDate === swapTargetDate) {
       return "Tanggal Off Pengganti harus berbeda dengan Tanggal Off Asli!";
@@ -505,13 +508,12 @@ export function LeaveModule({
   }, [leaveType, selectedCancelLeaveId, myActiveAnnualLeaves, account, requests, holidays, weeklyOffMap]);
 
   const visibleRequests = useMemo(() => {
+    const isMine = (r: LeaveRequest) =>
+      r.employee.toLowerCase() === account.name.toLowerCase() ||
+      (account.code && r.userCode === account.code);
     const base = isReviewer
-      ? requests
-      : requests.filter(
-          (r) =>
-            r.employee.toLowerCase() === account.name.toLowerCase() ||
-            (account.code && r.userCode === account.code)
-        );
+      ? requests.filter((r) => r.status !== "Draft" || isMine(r) || account.level === "master")
+      : requests.filter((r) => isMine(r));
     if (typeFilter === "ALL") return base;
     return base.filter((r) => r.type === typeFilter);
   }, [requests, isReviewer, account, typeFilter]);
@@ -532,8 +534,13 @@ export function LeaveModule({
       const dataUrl = await fileToDataUrl(file, true);
       const ext = file.name.split(".").pop() || "jpg";
       const key = generateMediaKey("leave-evidence", account.code || "user", ext);
-      await saveMediaLocally(key, dataUrl, file.name);
-      setEvidenceFile({ key, name: file.name, dataUrl });
+      const savedUrl = await saveMediaLocally(key, dataUrl, file.name);
+      const isR2Url = savedUrl.startsWith("/api/media/");
+      setEvidenceFile({
+        key: isR2Url ? savedUrl : key,
+        name: file.name,
+        dataUrl: isR2Url ? savedUrl : dataUrl,
+      });
       onToast(`File ${file.name} berhasil dilampirkan!`);
     } catch {
       onToast("Gagal membaca file lampiran.");
@@ -558,8 +565,13 @@ export function LeaveModule({
       const dataUrl = await fileToDataUrl(file, true);
       const ext = file.name.split(".").pop() || "pdf";
       const key = generateMediaKey("ho-signed", hoUploadTarget?.id || "cuti", ext);
-      await saveMediaLocally(key, dataUrl, file.name);
-      setHoFile({ key, name: file.name, dataUrl });
+      const savedUrl = await saveMediaLocally(key, dataUrl, file.name);
+      const isR2Url = savedUrl.startsWith("/api/media/");
+      setHoFile({
+        key: isR2Url ? savedUrl : key,
+        name: file.name,
+        dataUrl: isR2Url ? savedUrl : dataUrl,
+      });
     } catch {
       onToast("Gagal memproses file hasil HO.");
     } finally {
@@ -817,10 +829,80 @@ export function LeaveModule({
       });
       return;
     }
-    const fallbackExt = dataUrl.startsWith("data:application/pdf") ? "pdf" : "jpg";
-    const fileName = req.hoSignedFileName || `Hasil_HO_${req.id}_${req.employee.replace(/\s+/g, "_")}.${fallbackExt}`;
+    const fallbackExt = dataUrl.startsWith("data:application/pdf")
+      ? "pdf"
+      : (req.hoSignedFileName?.split(".").pop() || "jpg");
+    const safeStatus = req.status.replace(/[^a-zA-Z0-9]+/g, "_");
+    const safeName = req.employee.replace(/[^a-zA-Z0-9]+/g, "_");
+    const fileName = `${safeStatus}_${safeName}_${req.id}_Hasil_HO.${fallbackExt}`;
     downloadDataUrlFile(dataUrl, fileName);
     onToast(`Mengunduh file hasil akhir HO: ${fileName}`);
+  };
+
+  const handleDownloadEvidence = async (req: LeaveRequest) => {
+    const dataUrl =
+      req.evidenceDataUrl ||
+      (req.evidenceKey ? await getMediaLocally(req.evidenceKey) : null);
+    if (!dataUrl) {
+      setNoticeDialog({
+        tone: "info",
+        title: "File Lampiran Tidak Tersedia",
+        message: `Lampiran ${req.evidenceUrl || req.id} belum tersinkron ke cloud.`,
+      });
+      return;
+    }
+    const ext = dataUrl.startsWith("data:application/pdf")
+      ? "pdf"
+      : dataUrl.startsWith("data:image/png")
+      ? "png"
+      : (req.evidenceUrl?.split(".").pop()?.replace(/[^a-zA-Z0-9]/g, "") || "jpg");
+    const safeStatus = req.status.replace(/[^a-zA-Z0-9]+/g, "_");
+    const safeName = req.employee.replace(/[^a-zA-Z0-9]+/g, "_");
+    const fileName = `${safeStatus}_${safeName}_${req.id}_Lampiran.${ext}`;
+    downloadDataUrlFile(dataUrl, fileName);
+    onToast(`Mengunduh lampiran: ${fileName}`);
+  };
+
+  const handleCancelSendLeave = async (req: LeaveRequest) => {
+    const ok = await appConfirm({
+      tone: "warning",
+      title: `Batalkan Kirim ${req.id}?`,
+      message: `Pengajuan ${req.typeLabel} atas nama ${req.employee} (${req.dates}) akan ditarik ke Draft agar Anda bisa melihat, mengedit, menghapus, atau mengirimnya lagi nanti.`,
+      confirmLabel: "Ya, Tarik ke Draft",
+    });
+    if (!ok) return;
+    const updated = await updateLeaveStatus(req.id, "withdraw_to_draft", account);
+    setRequests(updated);
+    if (detailTarget?.id === req.id) {
+      setDetailTarget(updated.find((x) => x.id === req.id) || null);
+    }
+    onToast(`Pengajuan ${req.id} ditarik ke Draft. Anda bisa Edit, Hapus, atau Kirim Ulang.`);
+  };
+
+  const handleResubmitDraftLeave = async (req: LeaveRequest) => {
+    const updated = await updateLeaveStatus(req.id, "resubmit_draft", account);
+    setRequests(updated);
+    if (detailTarget?.id === req.id) {
+      setDetailTarget(updated.find((x) => x.id === req.id) || null);
+    }
+    onToast(`Pengajuan ${req.id} berhasil dikirim ulang!`);
+  };
+
+  const handleCancelLeaveDirect = async (req: LeaveRequest) => {
+    const ok = await appConfirm({
+      tone: "warning",
+      title: `Batalkan Pengajuan ${req.id}?`,
+      message: `Status ${req.typeLabel} atas nama ${req.employee} (${req.dates}) akan diubah menjadi Cancelled dan saldo cuti / absensi akan disesuaikan otomatis. File yang sudah diupload tetap dapat diunduh.`,
+      confirmLabel: "Ya, Batalkan",
+    });
+    if (!ok) return;
+    const updated = await updateLeaveStatus(req.id, "cancel", account);
+    setRequests(updated);
+    if (detailTarget?.id === req.id) {
+      const latest = updated.find((x) => x.id === req.id) || null;
+      setDetailTarget(latest);
+    }
+    onToast(`Pengajuan ${req.id} (${req.employee}) dibatalkan (Cancelled).`);
   };
 
   const handlePreviewEvidence = async (title: string, req: LeaveRequest) => {
@@ -1259,34 +1341,32 @@ export function LeaveModule({
                           </span>
                         ))}
 
-                      {/* 3. FINAL APPROVED (File HO sudah diupload): FC bisa lihat Sebelum & Sesudah; MD/MDPS/Salesman unduh & lihat hasil akhir HO */}
+                      {/* 3. FINAL APPROVED (File HO sudah diupload): semua role (FC, MD, MDPS, Salesman) bisa unduh Sebelum HO & Lihat/Unduh Hasil HO (Sesudah) */}
                       {r.status === "Final Approved" && (
                         <>
-                          {isReviewer && (
-                            <button
-                              className="btn-table-action outline"
-                              onClick={() => {
-                                downloadLeaveLetterPdf(r);
-                                onToast(`Surat awal ${r.id} (sebelum HO) didownload.`);
-                              }}
-                              title="Lihat/unduh surat awal sebelum TTD HO"
-                            >
-                              <FileText size={12} /> Sebelum HO
-                            </button>
-                          )}
+                          <button
+                            className="btn-table-action outline"
+                            onClick={() => {
+                              downloadLeaveLetterPdf(r);
+                              onToast(`Surat awal ${r.id} (Sebelum HO) didownload.`);
+                            }}
+                            title="Unduh surat awal sebelum TTD HO"
+                          >
+                            <FileText size={12} /> Sebelum HO
+                          </button>
                           <button
                             className="btn-table-action outline"
                             onClick={() => void handleViewHoFinal(r)}
-                            title="Pratinjau file hasil akhir dari HO"
+                            title="Pratinjau file hasil akhir sesudah TTD HO"
                           >
-                            <Eye size={12} /> Lihat Hasil HO
+                            <Eye size={12} /> Lihat Sesudah HO
                           </button>
                           <button
                             className="btn-table-action green"
                             onClick={() => void handleDownloadHoFinal(r)}
-                            title="Unduh file asli hasil akhir dari HO"
+                            title="Unduh file hasil akhir sesudah TTD HO"
                           >
-                            <Download size={12} /> Unduh Hasil HO
+                            <Download size={12} /> Sesudah HO
                           </button>
                           {isReviewer && (
                             <button
@@ -1305,34 +1385,138 @@ export function LeaveModule({
 
                       {/* 4. APPROVED (SKD / Tukar Off / Adjustment / Pembatalan yang sudah di-ACC FC) */}
                       {r.status === "Approved" && (
-                        <button
-                          className="btn-table-action outline"
-                          onClick={() => {
-                            downloadLeaveLetterPdf(r);
-                            onToast(`Surat resmi ${r.id} didownload.`);
-                          }}
-                        >
-                          <Download size={12} /> Unduh PDF
-                        </button>
+                        <>
+                          <button
+                            className="btn-table-action outline"
+                            onClick={() => {
+                              downloadLeaveLetterPdf(r);
+                              onToast(`Surat resmi ${r.id} didownload.`);
+                            }}
+                          >
+                            <Download size={12} /> Unduh PDF
+                          </button>
+                          {(r.evidenceUrl || r.evidenceKey || r.evidenceDataUrl) && (
+                            <button
+                              type="button"
+                              className="btn-table-action outline"
+                              onClick={() => void handleDownloadEvidence(r)}
+                              title="Unduh file lampiran bukti"
+                            >
+                              <Download size={12} /> Lampiran
+                            </button>
+                          )}
+                        </>
                       )}
 
-                      {/* 5. REJECTED / CANCELLED: tidak ada tombol unduh */}
-                      {(r.status === "Rejected" || r.status === "Cancelled") && !isReviewer && (
-                        <span className="muted-text" style={{ fontSize: 11.5 }}>
-                          -
-                        </span>
-                      )}
-
-                      {/* 6. EDIT & HAPUS: FC/Admin bisa edit/hapus semua; pemilik bisa edit/hapus saat masih pending */}
-                      {(isReviewer ||
-                        (isOwner(r) &&
-                          (r.status === "FC Review" || r.status === "Menunggu HO TTD"))) && (
+                      {/* 5. CANCELLED: file Sebelum HO & Sesudah HO / Lampiran tetap bisa dilihat dan diunduh */}
+                      {r.status === "Cancelled" && (
                         <>
                           <button
                             type="button"
                             className="btn-table-action outline"
+                            onClick={() => {
+                              downloadLeaveLetterPdf(r);
+                              onToast(
+                                r.type === "annual_leave"
+                                  ? `Surat ${r.id} (Sebelum HO - Cancelled) didownload.`
+                                  : `Surat ${r.id} (Cancelled) didownload.`
+                              );
+                            }}
+                            title={
+                              r.type === "annual_leave"
+                                ? "Unduh surat awal sebelum TTD HO (status Cancelled)"
+                                : "Unduh surat pengajuan (status Cancelled)"
+                            }
+                          >
+                            <FileText size={12} />{" "}
+                            {r.type === "annual_leave" ? "Sebelum HO" : "Unduh PDF"}
+                          </button>
+                          {(r.hoSignatureUploaded || r.hoSignedFileKey || r.hoSignedFileDataUrl) && (
+                            <>
+                              <button
+                                type="button"
+                                className="btn-table-action outline"
+                                onClick={() => void handleViewHoFinal(r)}
+                                title="Pratinjau file hasil akhir sesudah TTD HO"
+                              >
+                                <Eye size={12} /> Lihat Sesudah HO
+                              </button>
+                              <button
+                                type="button"
+                                className="btn-table-action green"
+                                onClick={() => void handleDownloadHoFinal(r)}
+                                title="Unduh file hasil akhir sesudah TTD HO"
+                              >
+                                <Download size={12} /> Sesudah HO
+                              </button>
+                            </>
+                          )}
+                          {(r.evidenceUrl || r.evidenceKey || r.evidenceDataUrl) && (
+                            <button
+                              type="button"
+                              className="btn-table-action outline"
+                              onClick={() => void handleDownloadEvidence(r)}
+                              title="Unduh file lampiran bukti yang sudah pernah diupload"
+                            >
+                              <Download size={12} /> Lampiran
+                            </button>
+                          )}
+                        </>
+                      )}
+
+                      {/* 5b. REJECTED: jika ada file upload tetap bisa diunduh + FC bisa Cancel Reject */}
+                      {r.status === "Rejected" && (
+                        <>
+                          {(r.evidenceUrl || r.evidenceKey || r.evidenceDataUrl) && (
+                            <button
+                              type="button"
+                              className="btn-table-action outline"
+                              onClick={() => void handleDownloadEvidence(r)}
+                              title="Unduh file lampiran"
+                            >
+                              <Download size={12} /> Unduh Lampiran
+                            </button>
+                          )}
+                          {isReviewer && (
+                            <button
+                              type="button"
+                              className="btn-table-action amber"
+                              onClick={async () => {
+                                const ok = await appConfirm({
+                                  tone: "warning",
+                                  title: `Batalkan Penolakan ${r.id}?`,
+                                  message: `Penolakan pada pengajuan ${r.typeLabel} atas nama ${r.employee} (${r.dates}) akan dibatalkan dan dikembalikan ke FC Review.`,
+                                  confirmLabel: "Ya, Cancel Reject",
+                                });
+                                if (!ok) return;
+                                const updated = await updateLeaveStatus(r.id, "cancel_reject", account);
+                                setRequests(updated);
+                                onToast(`Penolakan ${r.id} dibatalkan (kembali ke FC Review).`);
+                              }}
+                              title="Batalkan penolakan dan kembalikan ke FC Review"
+                            >
+                              <RotateCcw size={12} /> Cancel Reject
+                            </button>
+                          )}
+                        </>
+                      )}
+
+                      {/* 0. DRAFT (ditarik setelah Batal Kirim): pemilik bisa View/Detail, Edit, Kirim Lagi, atau Hapus */}
+                      {r.status === "Draft" && (isOwner(r) || account.level === "master") && (
+                        <>
+                          <button
+                            type="button"
+                            className="btn-table-action green"
+                            onClick={() => void handleResubmitDraftLeave(r)}
+                            title={`Kirim ulang pengajuan ${r.id}`}
+                          >
+                            <Send size={12} /> Kirim Lagi
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-table-action outline"
                             onClick={() => openEditLeaveModal(r)}
-                            title={`Edit pengajuan ${r.id}`}
+                            title={`Edit draft pengajuan ${r.id}`}
                           >
                             <Edit2 size={12} /> Edit
                           </button>
@@ -1340,12 +1524,71 @@ export function LeaveModule({
                             type="button"
                             className="btn-table-action danger"
                             onClick={() => handleConfirmDeleteLeave(r)}
-                            title={`Hapus pengajuan ${r.id}`}
+                            title={`Hapus permanen draft ${r.id}`}
                           >
                             <Trash2 size={12} /> Hapus
                           </button>
                         </>
                       )}
+
+                      {/* 6. BATAL KIRIM (tarik pengajuan pending ke Draft agar bisa diedit / hapus / kirim lagi) */}
+                      {(r.status === "FC Review" || r.status === "Menunggu HO TTD") &&
+                        isOwner(r) && (
+                          <button
+                            type="button"
+                            className="btn-table-action amber"
+                            onClick={() => void handleCancelSendLeave(r)}
+                            title={`Tarik pengiriman ${r.id} kembali ke Draft`}
+                          >
+                            <RotateCcw size={12} /> Batal Kirim
+                          </button>
+                        )}
+
+                      {/* 6b. CANCEL (khusus pengajuan yang sudah Approved / Final Approved -> ubah ke status Cancelled, file tetap bisa diunduh) */}
+                      {(r.status === "Approved" || r.status === "Final Approved") &&
+                        (isReviewer || (isOwner(r) && account.role === "FC")) && (
+                          <button
+                            type="button"
+                            className="btn-table-action amber"
+                            onClick={() => void handleCancelLeaveDirect(r)}
+                            title={`Batalkan pengajuan ${r.id} (status menjadi Cancelled, file tetap bisa diunduh)`}
+                          >
+                            <XCircle size={12} /> Cancel
+                          </button>
+                        )}
+
+                      {/* 7. EDIT & HAPUS: FC/Admin bisa edit/hapus semua (non-Draft); pemilik bisa edit saat pending */}
+                      {r.status !== "Draft" &&
+                        (isReviewer ||
+                          (isOwner(r) &&
+                            (account.role === "FC" ||
+                              r.status === "FC Review" ||
+                              r.status === "Menunggu HO TTD"))) && (
+                          <>
+                            <button
+                              type="button"
+                              className="btn-table-action outline"
+                              onClick={() => openEditLeaveModal(r)}
+                              title={`Edit pengajuan ${r.id}`}
+                            >
+                              <Edit2 size={12} /> Edit
+                            </button>
+                            {(isReviewer ||
+                              (isOwner(r) &&
+                                account.role === "FC" &&
+                                r.status !== "FC Review" &&
+                                r.status !== "Menunggu HO TTD")) && (
+                              <button
+                                type="button"
+                                className="btn-table-action danger"
+                                onClick={() => handleConfirmDeleteLeave(r)}
+                                title={`Hapus pengajuan ${r.id}`}
+                              >
+                                <Trash2 size={12} /> Hapus
+                              </button>
+                            )}
+                          </>
+                        )}
                     </div>
                   </td>
                 </tr>
@@ -1859,45 +2102,59 @@ export function LeaveModule({
                 </div>
               )}
 
-              {/* Lampiran & Dokumen Otorisasi */}
+              {/* Lampiran & Dokumen Otorisasi (Tetap bisa dilihat/diunduh meski Cancelled) */}
               <div className="leave-detail-docs-row">
-                {detailTarget.evidenceUrl && (
-                  <button
-                    type="button"
-                    className="btn-soft-action"
-                    onClick={() => void handlePreviewEvidence(`Lampiran ${detailTarget.id}`, detailTarget)}
-                  >
-                    <Eye size={14} /> Lihat Lampiran ({detailTarget.evidenceUrl})
-                  </button>
+                {(detailTarget.evidenceUrl || detailTarget.evidenceKey || detailTarget.evidenceDataUrl) && (
+                  <>
+                    <button
+                      type="button"
+                      className="btn-soft-action"
+                      onClick={() => void handlePreviewEvidence(`Lampiran ${detailTarget.id}`, detailTarget)}
+                    >
+                      <Eye size={14} /> Lihat Lampiran ({detailTarget.evidenceUrl || "File"})
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-soft-action"
+                      onClick={() => void handleDownloadEvidence(detailTarget)}
+                    >
+                      <Download size={14} /> Unduh Lampiran
+                    </button>
+                  </>
                 )}
-                {detailTarget.status === "Final Approved" && detailTarget.hoSignatureUploaded && (
+                {(detailTarget.hoSignatureUploaded ||
+                  detailTarget.hoSignedFileKey ||
+                  detailTarget.hoSignedFileDataUrl) && (
                   <>
                     <button
                       type="button"
                       className="btn-soft-action"
                       onClick={() => void handleViewHoFinal(detailTarget)}
                     >
-                      <Eye size={14} /> Lihat Hasil Akhir HO
+                      <Eye size={14} /> Lihat Sesudah HO
                     </button>
                     <button
                       type="button"
                       className="btn-primary-action"
                       onClick={() => void handleDownloadHoFinal(detailTarget)}
                     >
-                      <Download size={14} /> Unduh Hasil HO
+                      <Download size={14} /> Unduh Sesudah HO
                     </button>
                   </>
                 )}
-                {detailTarget.status === "Approved" && (
+                {(detailTarget.status === "Approved" ||
+                  detailTarget.status === "Final Approved" ||
+                  detailTarget.status === "Cancelled") && (
                   <button
                     type="button"
-                    className="btn-primary-action"
+                    className="btn-soft-action"
                     onClick={() => {
                       downloadLeaveLetterPdf(detailTarget);
-                      onToast(`Surat resmi ${detailTarget.id} didownload.`);
+                      onToast(`Surat ${detailTarget.id} didownload.`);
                     }}
                   >
-                    <Download size={14} /> Unduh Surat PDF
+                    <Download size={14} />{" "}
+                    {detailTarget.type === "annual_leave" ? "Unduh Sebelum HO" : "Unduh Surat PDF"}
                   </button>
                 )}
               </div>

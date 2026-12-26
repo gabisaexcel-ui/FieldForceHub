@@ -13,7 +13,7 @@ import {
   Wifi,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { roleBadgeLabel } from "../lib/access";
 import { fetchTodayAttendance } from "../lib/attendanceService";
@@ -32,6 +32,10 @@ import {
   markNotificationRead,
   subscribeNotificationsRealtime,
 } from "../lib/notificationService";
+import {
+  getAppBrandingSync,
+  type AppBrandingConfig,
+} from "../lib/orgConfigService";
 import type { AppNotification, DemoAccount, ModuleKey } from "../types";
 import { appConfirm } from "./AppDialog";
 import { ProfileModal } from "./ProfileModal";
@@ -71,9 +75,9 @@ const MODULE_LABELS: Record<ModuleKey, string> = {
   expenses: "Report Expenses",
   violations: "Pelanggaran",
   reports: "Reports & Rekap",
-  "master-data": "Master Data",
+  "master-data": "Setting",
   users: "Manajemen Akun",
-  settings: "Pengaturan",
+  settings: "Setting Sistem",
 };
 
 function extractNotificationDocId(title: string, body: string): string | null {
@@ -86,7 +90,7 @@ function extractNotificationDocId(title: string, body: string): string | null {
 
 const NOTIF_MODAL_PAGE_SIZE = 10;
 
-export function Topbar({
+export const Topbar = memo(function Topbar({
   account,
   realtimeConnected,
   onAccountChange,
@@ -99,6 +103,26 @@ export function Topbar({
   const [notifOpen, setNotifOpen] = useState(false);
   const [allNotifModalOpen, setAllNotifModalOpen] = useState(false);
   const [notifFilterTab, setNotifFilterTab] = useState<"all" | "unread" | "read">("all");
+  const [branding, setBranding] = useState<AppBrandingConfig>(() => getAppBrandingSync());
+
+  useEffect(() => {
+    const onBrand = () => {
+      const next = getAppBrandingSync();
+      setBranding((prev) =>
+        prev.brandName === next.brandName &&
+        prev.systemName === next.systemName &&
+        prev.logoDataUrl === next.logoDataUrl
+          ? prev
+          : next
+      );
+    };
+    window.addEventListener("fieldforce:branding-changed", onBrand);
+    window.addEventListener("fieldforce:data-changed", onBrand);
+    return () => {
+      window.removeEventListener("fieldforce:branding-changed", onBrand);
+      window.removeEventListener("fieldforce:data-changed", onBrand);
+    };
+  }, []);
   const [notifSearch, setNotifSearch] = useState("");
   const [notifPage, setNotifPage] = useState(1);
   const [profileModalOpen, setProfileModalOpen] = useState(false);
@@ -218,16 +242,22 @@ export function Topbar({
   useEffect(() => {
     void loadNotifications();
     void loadCheckinReminders();
+    let syncTimer: number | null = null;
     const syncNotif = () => void loadNotifications();
     const syncAll = () => {
-      void loadNotifications();
-      void loadCheckinReminders();
+      if (syncTimer !== null) window.clearTimeout(syncTimer);
+      syncTimer = window.setTimeout(() => {
+        syncTimer = null;
+        void loadNotifications();
+        void loadCheckinReminders();
+      }, 320);
     };
     const unsubscribeRealtime = subscribeNotificationsRealtime(syncNotif);
     window.addEventListener("fieldforce:notifications-changed", syncNotif);
     window.addEventListener("fieldforce:data-changed", syncAll);
     window.addEventListener("fieldforce:attendance-updated", syncAll);
     return () => {
+      if (syncTimer !== null) window.clearTimeout(syncTimer);
       unsubscribeRealtime();
       window.removeEventListener("fieldforce:notifications-changed", syncNotif);
       window.removeEventListener("fieldforce:data-changed", syncAll);
@@ -326,10 +356,20 @@ export function Topbar({
         {/* Brand & Page Context Header for Mobile Devices */}
         <div className="mobile-topbar-title">
           <div className="mobile-brand-heading">
-            <span className="mobile-brand-dot" />
-            <strong>CORP NAME</strong>
+            {branding.logoDataUrl ? (
+              <img
+                src={branding.logoDataUrl}
+                alt={branding.brandName}
+                className="mobile-brand-logo-img"
+              />
+            ) : (
+              <span className="mobile-brand-dot" />
+            )}
+            <strong>{branding.brandName}</strong>
           </div>
-          <small>{roleBadgeLabel(account)} • {account.area || account.division}</small>
+          <small>
+            {branding.systemName} • {roleBadgeLabel(account)}
+          </small>
         </div>
 
         {/* Modern pill search bar matching mockup */}
@@ -717,4 +757,4 @@ export function Topbar({
         )}
     </>
   );
-}
+});

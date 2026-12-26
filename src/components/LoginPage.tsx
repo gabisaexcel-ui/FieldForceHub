@@ -7,10 +7,15 @@ import {
   Shield,
   User,
   UserCheck,
-  Zap,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { divisionMeta, hierarchyAccounts, loginWithCredentials } from "../lib/authService";
+import {
+  fetchAppBranding,
+  getAppBrandingSync,
+  getBrandInitials,
+  type AppBrandingConfig,
+} from "../lib/orgConfigService";
 import type { DemoAccount } from "../types";
 
 interface LoginPageProps {
@@ -21,6 +26,14 @@ export function LoginPage({ onLoginSuccess }: LoginPageProps) {
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [branding, setBranding] = useState<AppBrandingConfig>(() => getAppBrandingSync());
+
+  useEffect(() => {
+    void fetchAppBranding().then(setBranding);
+    const onBrand = () => setBranding(getAppBrandingSync());
+    window.addEventListener("fieldforce:branding-changed", onBrand);
+    return () => window.removeEventListener("fieldforce:branding-changed", onBrand);
+  }, []);
 
   // State Login Form (default ke Administrator)
   const [loginUsername, setLoginUsername] = useState("administrator");
@@ -51,13 +64,19 @@ export function LoginPage({ onLoginSuccess }: LoginPageProps) {
   return (
     <div className="login-page-container">
       <div className="login-card-wrapper">
-        {/* Header Branding */}
+        {/* Header Branding (Dinamis dari Setting Sistem Administrator) */}
         <div className="login-header-section">
           <div className="login-brand-badge">
-            <Zap size={22} className="login-brand-icon" />
+            <div className={`login-brand-logo-wrap ${branding.logoDataUrl ? "has-logo" : ""}`}>
+              {branding.logoDataUrl ? (
+                <img src={branding.logoDataUrl} alt={branding.brandName} />
+              ) : (
+                <span>{getBrandInitials(branding.brandName)}</span>
+              )}
+            </div>
             <div className="login-brand-text">
-              <h2>CORP NAME</h2>
-              <span>FieldForce Hub</span>
+              <h2>{branding.brandName}</h2>
+              <span>{branding.systemName}</span>
             </div>
           </div>
           <h1>Masuk ke Sistem</h1>

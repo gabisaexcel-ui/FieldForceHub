@@ -804,6 +804,118 @@ export async function resubmitProgramDocumentation(
   return { success: true, items: next };
 }
 
+export async function withdrawProgramSubmissionToDraft(
+  id: string,
+  actor: DemoAccount
+): Promise<ProgramTrackerItem[]> {
+  const current = await fetchProgramItems();
+  let target: ProgramTrackerItem | undefined;
+  const next = current.map((item) => {
+    if (item.id !== id) return item;
+    if ((item.verificationStatus || "Menunggu Verifikasi") !== "Menunggu Verifikasi") return item;
+    target = {
+      ...item,
+      verificationStatus: "Draft",
+      lastUpdated: "Draft (Batal Kirim)",
+    };
+    return target;
+  });
+  saveSubmissionsCache(next);
+
+  if (isSupabaseConfigured && supabase && target && /^[0-9a-f-]{36}$/i.test(id)) {
+    const { error } = await supabase
+      .from("program_tracker_submissions")
+      .update({ status: "Draft" })
+      .eq("id", id);
+    if (error) {
+      console.warn("program_tracker_submissions withdraw draft error:", error.message);
+    }
+  }
+
+  if (target) {
+    logAudit({
+      actorName: actor.name,
+      actorRole: actor.role,
+      action: "WITHDRAW_PROGRAM_DOC_DRAFT",
+      module: "Program Tracker",
+      detail: `${target.store} (${target.program}) ditarik ke Draft`,
+    });
+  }
+  notifyChange();
+  return next;
+}
+
+export async function updateDraftProgramDocumentation(
+  id: string,
+  actor: DemoAccount,
+  payload: {
+    reportDate: string;
+    notes: string;
+    photoFiles: ProgramTrackerPhoto[];
+    sendNow: boolean;
+  }
+): Promise<{ success: boolean; items?: ProgramTrackerItem[]; error?: string }> {
+  if (!payload.notes.trim()) {
+    return { success: false, error: "Keterangan dokumentasi wajib diisi." };
+  }
+  if (!payload.photoFiles.length) {
+    return { success: false, error: "Minimal 1 foto dokumentasi (JPG/PNG) wajib terlampir." };
+  }
+
+  const current = await fetchProgramItems();
+  let target: ProgramTrackerItem | undefined;
+  const nextStatus = payload.sendNow ? ("Menunggu Verifikasi" as const) : ("Draft" as const);
+
+  const next = current.map((item) => {
+    if (item.id !== id) return item;
+    target = {
+      ...item,
+      reportDate: payload.reportDate || item.reportDate,
+      notes: payload.notes.trim(),
+      photos: payload.photoFiles.map((p) => p.name),
+      photoKeys: payload.photoFiles.map((p) => p.key),
+      photoFiles: payload.photoFiles,
+      verificationStatus: nextStatus,
+      lastUpdated: new Date().toLocaleString("id-ID"),
+    };
+    return target;
+  });
+  saveSubmissionsCache(next);
+
+  if (isSupabaseConfigured && supabase && target && /^[0-9a-f-]{36}$/i.test(id)) {
+    const { error } = await supabase
+      .from("program_tracker_submissions")
+      .update({
+        notes: target.notes,
+        status: nextStatus,
+        photo_paths: serializeSubmissionPhotoPayload(target),
+      })
+      .eq("id", id);
+    if (error) {
+      console.warn("program_tracker_submissions update draft error:", error.message);
+    }
+  }
+
+  if (target && payload.sendNow) {
+    pushNotification({
+      targetRole: "FC",
+      title: `Dokumentasi Foto Program Baru (${target.store})`,
+      body: `${actor.name} mengirim dokumentasi foto "${target.program}" (${payload.photoFiles.length} foto).`,
+      moduleKey: "programs",
+    });
+    logAudit({
+      actorName: actor.name,
+      actorRole: actor.role,
+      action: "RESUBMIT_PROGRAM_DRAFT",
+      module: "Program Tracker",
+      detail: `${target.store} (${payload.photoFiles.length} foto) dikirim ke FC`,
+    });
+  }
+
+  notifyChange();
+  return { success: true, items: next };
+}
+
 export async function deleteProgramSubmission(
   id: string,
   actor: DemoAccount

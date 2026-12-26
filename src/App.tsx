@@ -1,5 +1,5 @@
 import { CheckCircle2, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { startTransition, useCallback, useDeferredValue, useEffect, useMemo, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { AppDialogHost } from "./components/AppDialog";
 import { LoginPage } from "./components/LoginPage";
@@ -15,6 +15,11 @@ import {
   operationalDivisions,
   saveSession,
 } from "./lib/authService";
+import {
+  fetchAppBranding,
+  getAppBrandingSync,
+  preloadOrgAssetsForPdf,
+} from "./lib/orgConfigService";
 import { fetchProfile } from "./lib/profileService";
 import type { DemoAccount, ModuleKey, OperationalRole } from "./types";
 
@@ -74,6 +79,7 @@ export default function App() {
   }, [location.pathname, account?.role]);
 
   const activeModule = currentModule;
+  const deferredActiveModule = useDeferredValue(activeModule);
 
   // Realtime hook
   const sync = useCallback(
@@ -100,8 +106,10 @@ export default function App() {
     }
   }, [account, location.pathname, navigate]);
 
-  const baseRouteFor = (acc: DemoAccount) =>
-    acc.level === "master" ? "/admin" : `/${acc.role}`;
+  const baseRouteFor = useCallback(
+    (acc: DemoAccount) => (acc.level === "master" ? "/admin" : `/${acc.role}`),
+    []
+  );
 
   // Jika sudah login tapi buka /login atau root '/', arahkan ke rute akun
   useEffect(() => {
@@ -120,10 +128,23 @@ export default function App() {
     }
   }, [currentDivision, account, activeModule, navigate]);
 
-  // Sinkronisasi data profil dari Supabase saat akun berubah
+  // Sinkronisasi judul tab browser & branding sistem
+  useEffect(() => {
+    const applyTitle = () => {
+      const b = getAppBrandingSync();
+      document.title = `${b.systemName} - ${b.brandName}`;
+    };
+    applyTitle();
+    void fetchAppBranding().then(applyTitle);
+    window.addEventListener("fieldforce:branding-changed", applyTitle);
+    return () => window.removeEventListener("fieldforce:branding-changed", applyTitle);
+  }, []);
+
+  // Sinkronisasi data profil & aset organisasi (Kop Surat, TTD, Rekening Refund) dari Supabase
   useEffect(() => {
     if (!account) return;
     let cancelled = false;
+    void preloadOrgAssetsForPdf();
     void fetchProfile(account).then((loaded) => {
       if (!cancelled && JSON.stringify(loaded) !== JSON.stringify(account)) {
         setAccount(loaded);
@@ -166,26 +187,42 @@ export default function App() {
     }
   }, [account, activeModule, navigate]);
 
-  // Navigasi dengan prefix role URL (cth: /admin/users, /FC/attendance, /MD/programs)
-  const navigateTo = (key: ModuleKey) => {
-    if (!account) return;
-    const base = baseRouteFor(account);
-    const target = key === "dashboard" ? base : `${base}/${key}`;
-    navigate(target);
-  };
+  // Navigasi non-blocking via startTransition agar animasi sidebar & tutup drawer HP tetap mulus 60fps
+  const navigateTo = useCallback(
+    (key: ModuleKey) => {
+      if (!account) return;
+      const base = baseRouteFor(account);
+      const target = key === "dashboard" ? base : `${base}/${key}`;
+      startTransition(() => {
+        navigate(target);
+      });
+    },
+    [account, baseRouteFor, navigate]
+  );
 
-  const handleLoginSuccess = (newAccount: DemoAccount, divisionPath: string) => {
-    setAccount(newAccount);
-    navigate(divisionPath, { replace: true });
-    setToast(`Selamat datang, ${newAccount.name} (${roleBadgeLabel(newAccount)})!`);
-  };
+  const handleCloseSidebar = useCallback(() => setSidebarOpen(false), []);
+  const handleOpenMenu = useCallback(() => setSidebarOpen(true), []);
 
-  const handleLogout = () => {
+  const handleAccountChange = useCallback((updated: DemoAccount) => {
+    setAccount(updated);
+    saveSession(updated);
+  }, []);
+
+  const handleLoginSuccess = useCallback(
+    (newAccount: DemoAccount, divisionPath: string) => {
+      setAccount(newAccount);
+      navigate(divisionPath, { replace: true });
+      setToast(`Selamat datang, ${newAccount.name} (${roleBadgeLabel(newAccount)})!`);
+    },
+    [navigate]
+  );
+
+  const handleLogout = useCallback(() => {
     clearSession();
     setAccount(null);
     navigate("/login", { replace: true });
     setToast("Berhasil keluar dari sesi akun.");
-  };
+  }, [navigate]);
 
   // Tampilkan halaman Login jika belum login
   if (!account) {
@@ -215,7 +252,7 @@ export default function App() {
         account={account}
         active={activeModule}
         open={sidebarOpen}
-        onClose={() => setSidebarOpen(false)}
+        onClose={handleCloseSidebar}
         onNavigate={navigateTo}
         onLogout={handleLogout}
       />
@@ -223,25 +260,19 @@ export default function App() {
         <Topbar
           account={account}
           realtimeConnected={realtimeConnected}
-          onAccountChange={(updated) => {
-            setAccount(updated);
-            saveSession(updated);
-          }}
-          onOpenMenu={() => setSidebarOpen(true)}
+          onAccountChange={handleAccountChange}
+          onOpenMenu={handleOpenMenu}
           onNavigate={navigateTo}
           onToast={setToast}
           onLogout={handleLogout}
         />
         <main className="page-content" aria-label={activeMeta?.label}>
           <PageContent
-            active={activeModule}
+            active={deferredActiveModule}
             account={account}
             onToast={setToast}
             onNavigate={navigateTo}
-            onAccountChange={(updated) => {
-              setAccount(updated);
-              saveSession(updated);
-            }}
+            onAccountChange={handleAccountChange}
           />
         </main>
       </div>

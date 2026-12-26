@@ -18,7 +18,6 @@ import {
   X,
   AlertTriangle,
   Calendar,
-  Sparkles,
   Eye,
   ShieldCheck,
   Lock,
@@ -35,6 +34,7 @@ import type {
   WeeklyOffSchedule,
 } from "../types";
 import {
+  addIsoDays,
   submitAttendance,
   updateAttendanceRecord,
   fetchAttendanceSettings,
@@ -156,14 +156,38 @@ export function AttendanceCheckinSection({
   );
 
   const liveCheckInTimeStr = formatTimeStr(currentTime);
+  const tomorrowStr = useMemo(() => addIsoDays(todayStr, 1), [todayStr]);
   const earlyCheckInInfo = useMemo(
-    () => getEarlyCheckInWindowInfo(liveCheckInTimeStr, settings),
-    [liveCheckInTimeStr, settings]
+    () =>
+      getEarlyCheckInWindowInfo(liveCheckInTimeStr, settings, {
+        workDate,
+        todayIso: todayStr,
+      }),
+    [liveCheckInTimeStr, settings, workDate, todayStr]
   );
 
+  // Jika sedang berada di jendela buka shift lintas tengah malam (misal 23:00-23:59 untuk masuk 00:00 besok),
+  // arahkan Tanggal Kerja (workDate) secara otomatis ke hari berikutnya (tomorrowStr)
+  useEffect(() => {
+    if (earlyCheckInInfo.isInNextDayWindow && workDate === todayStr) {
+      setWorkDate(tomorrowStr);
+    }
+  }, [earlyCheckInInfo.isInNextDayWindow, workDate, todayStr, tomorrowStr]);
+
+  const maxAllowedWorkDate = earlyCheckInInfo.isInNextDayWindow ? tomorrowStr : todayStr;
+
   const workDateBlock = useMemo(() => {
-    // 0. Blokir tanggal yang akan datang (masa depan)
-    if (workDate > todayStr) {
+    // 0. Blokir tanggal yang akan datang (masa depan), kecuali H+1 saat jendela buka H-1 lintas tengah malam aktif
+    if (workDate > maxAllowedWorkDate) {
+      if (earlyCheckInInfo.crossesMidnight && workDate === tomorrowStr) {
+        return {
+          title: "Presensi Shift Besok Belum Dibuka",
+          shortTag: `Buka ${earlyCheckInInfo.openDisplayLabel}`,
+          detail: `Shift tanggal ${tomorrowStr} (masuk ${settings.workStartTime.slice(0, 5)} WIB) baru dibuka mulai pukul ${earlyCheckInInfo.openTimeStr} WIB malam ini (${formatEarlyWindowLabel(
+            earlyCheckInInfo.earlyCheckInMinutes
+          )}).`,
+        };
+      }
       return {
         title: "Tidak Dapat Melakukan Absen (Tanggal Belum Tiba)",
         shortTag: "Tanggal Mendatang",
@@ -199,8 +223,8 @@ export function AttendanceCheckinSection({
     if (earlyCheckInInfo.isTooEarly) {
       return {
         title: "Presensi Belum Dibuka (Terlalu Awal)",
-        shortTag: `Buka ${earlyCheckInInfo.openTimeStr} WIB`,
-        detail: `Saat ini pukul ${liveCheckInTimeStr} WIB. Presensi baru dibuka mulai pukul ${earlyCheckInInfo.openTimeStr} WIB (${formatEarlyWindowLabel(
+        shortTag: `Buka ${earlyCheckInInfo.openDisplayLabel}`,
+        detail: `Saat ini pukul ${liveCheckInTimeStr} WIB. Presensi baru dibuka mulai pukul ${earlyCheckInInfo.openDisplayLabel} (${formatEarlyWindowLabel(
           earlyCheckInInfo.earlyCheckInMinutes
         )} sebelum jam masuk ${settings.workStartTime.slice(0, 5)} WIB). Tunggu ${
           earlyCheckInInfo.minutesUntilOpen
@@ -211,6 +235,8 @@ export function AttendanceCheckinSection({
   }, [
     workDate,
     todayStr,
+    tomorrowStr,
+    maxAllowedWorkDate,
     workDateHoliday,
     workDateLeaveBlock,
     earlyCheckInInfo,
@@ -302,7 +328,10 @@ const DEFAULT_AREA_COORDINATES: Record<string, { lat: number; lng: number }> = {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Hitung status otomatis berdasarkan jam realtime & master settings
-  const computedStatus = computeAttendanceStatus(liveCheckInTimeStr, settings);
+  const computedStatus = computeAttendanceStatus(liveCheckInTimeStr, settings, {
+    workDate,
+    todayIso: todayStr,
+  });
 
   // Filter cakupan presensi:
   // - MD melihat semua MD, MDPS melihat semua MDPS, Salesman melihat semua Salesman, dst.
@@ -843,7 +872,7 @@ const DEFAULT_AREA_COORDINATES: Record<string, { lat: number; lng: number }> = {
           if (acc <= 15) {
             stopTracking();
             setGpsLoading(false);
-            onToast(`🎯 GPS terkunci presisi tinggi (±${Math.round(acc)}m)!`);
+            onToast(`GPS terkunci presisi tinggi (±${Math.round(acc)}m).`);
           }
         },
         (err) => {
@@ -941,11 +970,12 @@ const DEFAULT_AREA_COORDINATES: Record<string, { lat: number; lng: number }> = {
       const liveTimeNow = formatTimeStr(nowCheck);
       const liveEarlyCheck = getEarlyCheckInWindowInfo(
         liveTimeNow,
-        freshSettings || settings
+        freshSettings || settings,
+        { workDate, todayIso: todayStr }
       );
       if (liveEarlyCheck.isTooEarly) {
         onToast(
-          `Presensi belum dibuka! Saat ini ${liveTimeNow} WIB, baru dibuka mulai ${liveEarlyCheck.openTimeStr} WIB (${formatEarlyWindowLabel(
+          `Presensi belum dibuka! Saat ini ${liveTimeNow} WIB, baru dibuka mulai ${liveEarlyCheck.openDisplayLabel} (${formatEarlyWindowLabel(
             liveEarlyCheck.earlyCheckInMinutes
           )} sebelum ${(freshSettings || settings).workStartTime.slice(0, 5)} WIB).`
         );
@@ -964,7 +994,8 @@ const DEFAULT_AREA_COORDINATES: Record<string, { lat: number; lng: number }> = {
       const exactCheckInTime = liveTimeNow;
       const liveComputedStatus = computeAttendanceStatus(
         exactCheckInTime,
-        freshSettings || settings
+        freshSettings || settings,
+        { workDate, todayIso: todayStr }
       );
       const finalStatus = liveComputedStatus.statusKey;
 
@@ -1010,11 +1041,11 @@ const DEFAULT_AREA_COORDINATES: Record<string, { lat: number; lng: number }> = {
 
       if (res.isOffline) {
         onToast(
-          `⚠️ Disimpan offline di browser (Waktu: ${res.record.checkIn} WIB). Supabase belum terhubung (cek URL di .env.local / status project).`
+          `Disimpan offline di browser (Waktu: ${res.record.checkIn} WIB). Supabase belum terhubung (cek URL di .env.local / status project).`
         );
       } else {
         onToast(
-          `✅ Presensi berhasil ditambahkan ke Supabase! (Waktu: ${res.record.checkIn} WIB, Status: ${res.record.status})`
+          `Presensi berhasil tersimpan ke Supabase (Waktu: ${res.record.checkIn} WIB, Status: ${res.record.status}).`
         );
       }
     } catch (err: any) {
@@ -1145,14 +1176,16 @@ const DEFAULT_AREA_COORDINATES: Record<string, { lat: number; lng: number }> = {
                 </label>
                 <input
                   type="date"
-                  max={todayStr}
+                  max={maxAllowedWorkDate}
                   value={workDate}
                   onChange={(e) => {
                     const picked = e.target.value;
                     if (!picked) return;
-                    if (picked > todayStr) {
+                    if (picked > maxAllowedWorkDate) {
                       onToast(
-                        `Tidak dapat memilih tanggal ${picked} karena masih akan datang (hari ini ${todayStr}).`
+                        earlyCheckInInfo.crossesMidnight && picked === tomorrowStr
+                          ? `Shift ${tomorrowStr} baru dibuka mulai pukul ${earlyCheckInInfo.openTimeStr} WIB malam ini.`
+                          : `Tidak dapat memilih tanggal ${picked} karena masih akan datang (hari ini ${todayStr}).`
                       );
                       setWorkDate(picked);
                       return;
@@ -1161,6 +1194,11 @@ const DEFAULT_AREA_COORDINATES: Record<string, { lat: number; lng: number }> = {
                   }}
                   className="input-field"
                 />
+                {earlyCheckInInfo.isInNextDayWindow && workDate === tomorrowStr && (
+                  <small className="text-blue" style={{ display: "block", marginTop: 4 }}>
+                    Jendela shift lintas tengah malam aktif (buka sejak {earlyCheckInInfo.openTimeStr} WIB): absen malam ini otomatis tercatat pada Tanggal Kerja {tomorrowStr}.
+                  </small>
+                )}
               </div>
 
               {/* JAM CHECK-IN OTOMATIS TERKUNCI */}
@@ -1284,7 +1322,7 @@ const DEFAULT_AREA_COORDINATES: Record<string, { lat: number; lng: number }> = {
               {/* Panduan Bantuan Cara Cocokkan Titik di Google Maps */}
               {showGpsHelp && (
                 <div className="gps-helper-banner">
-                  <strong>💡 Cara Mencocokkan Titik Lokasi Anda dengan Google Maps:</strong>
+                  <strong>Cara Mencocokkan Titik Lokasi Anda dengan Google Maps:</strong>
                   <ol style={{ margin: "4px 0 0", paddingLeft: "16px", display: "flex", flexDirection: "column", gap: "3px" }}>
                     <li>
                       Klik tombol <strong>"Buka di Maps"</strong> di atas atau buka Google Maps di browser/ponsel Anda.
@@ -1337,7 +1375,7 @@ const DEFAULT_AREA_COORDINATES: Record<string, { lat: number; lng: number }> = {
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "6px" }}>
                 <label style={{ margin: 0 }}>Status Kehadiran Manpower (Otomatis):</label>
                 <span className="badge-rule-pill">
-                  <Sparkles size={11} /> Aturan Master Level
+                  <ShieldCheck size={12} /> Aturan Master Level
                 </span>
               </div>
 
@@ -1364,7 +1402,7 @@ const DEFAULT_AREA_COORDINATES: Record<string, { lat: number; lng: number }> = {
                   <small>
                     <strong>Master Rule:</strong>{" "}
                     {settings.earlyCheckInMinutes > 0
-                      ? `Buka ${earlyCheckInInfo.openTimeStr} WIB (${formatEarlyWindowLabel(settings.earlyCheckInMinutes)}) • `
+                      ? `Buka ${earlyCheckInInfo.openDisplayLabel} (${formatEarlyWindowLabel(settings.earlyCheckInMinutes)}) • `
                       : ""}
                     Jam Masuk {settings.workStartTime.slice(0, 5)} WIB • Toleransi Safe &le; {settings.safeGraceMinutes} mnt • Alert &gt; {settings.alertThresholdMinutes} mnt • Warning &gt; {settings.warningThresholdMinutes} mnt.
                   </small>

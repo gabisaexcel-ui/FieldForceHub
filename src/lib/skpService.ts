@@ -172,6 +172,11 @@ function notifyChange() {
 function parseSkpMeta(raw?: string | null): {
   revisionHistory: SkpRevisionEntry[];
   claimDeadlineDays: number | null | undefined;
+  tsReviewerCode?: string;
+  tsReviewerName?: string;
+  tsReviewClaimedAt?: string;
+  tsSignedByCode?: string;
+  tsSignedByName?: string;
 } {
   if (!raw || typeof raw !== "string") {
     return { revisionHistory: [], claimDeadlineDays: undefined };
@@ -199,21 +204,50 @@ function parseSkpMeta(raw?: string | null): {
         : rawDl === null || Number(rawDl) <= 0
         ? null
         : Math.floor(Number(rawDl));
-      return { revisionHistory, claimDeadlineDays };
+      return {
+        revisionHistory,
+        claimDeadlineDays,
+        tsReviewerCode: typeof parsed.tsReviewerCode === "string" ? parsed.tsReviewerCode : undefined,
+        tsReviewerName: typeof parsed.tsReviewerName === "string" ? parsed.tsReviewerName : undefined,
+        tsReviewClaimedAt:
+          typeof parsed.tsReviewClaimedAt === "string" ? parsed.tsReviewClaimedAt : undefined,
+        tsSignedByCode: typeof parsed.tsSignedByCode === "string" ? parsed.tsSignedByCode : undefined,
+        tsSignedByName: typeof parsed.tsSignedByName === "string" ? parsed.tsSignedByName : undefined,
+      };
     }
   } catch {
     // ignore non-json legacy string
   }
-  return { revisionHistory: [], claimDeadlineDays: undefined };
+  return {
+    revisionHistory: [],
+    claimDeadlineDays: undefined,
+    tsReviewerCode: undefined,
+    tsReviewerName: undefined,
+    tsReviewClaimedAt: undefined,
+    tsSignedByCode: undefined,
+    tsSignedByName: undefined,
+  };
 }
 
 function serializeSkpMeta(doc: {
   revisionHistory?: SkpRevisionEntry[];
   claimDeadlineDays?: number | null;
+  tsReviewerCode?: string;
+  tsReviewerName?: string;
+  tsReviewClaimedAt?: string;
+  tsSignedByCode?: string;
+  tsSignedByName?: string;
 }): string | null {
   const hasRev = Boolean(doc.revisionHistory && doc.revisionHistory.length > 0);
   const hasExplicitDeadline = doc.claimDeadlineDays !== undefined;
-  if (!hasRev && !hasExplicitDeadline) return null;
+  const hasTsMeta = Boolean(
+    doc.tsReviewerCode ||
+      doc.tsReviewerName ||
+      doc.tsReviewClaimedAt ||
+      doc.tsSignedByCode ||
+      doc.tsSignedByName
+  );
+  if (!hasRev && !hasExplicitDeadline && !hasTsMeta) return null;
   const payload: Record<string, any> = {};
   if (hasRev) payload.revisionHistory = doc.revisionHistory;
   if (hasExplicitDeadline) {
@@ -221,7 +255,36 @@ function serializeSkpMeta(doc: {
     payload.claimDeadlineDays =
       dl === null || dl === undefined || dl <= 0 ? null : Math.floor(dl);
   }
+  if (doc.tsReviewerCode) payload.tsReviewerCode = doc.tsReviewerCode;
+  if (doc.tsReviewerName) payload.tsReviewerName = doc.tsReviewerName;
+  if (doc.tsReviewClaimedAt) payload.tsReviewClaimedAt = doc.tsReviewClaimedAt;
+  if (doc.tsSignedByCode) payload.tsSignedByCode = doc.tsSignedByCode;
+  if (doc.tsSignedByName) payload.tsSignedByName = doc.tsSignedByName;
   return JSON.stringify(payload);
+}
+
+export function isSkpHeldByActor(
+  doc: Pick<SkpDocument, "tsReviewerCode" | "tsReviewerName">,
+  actor: DemoAccount
+): boolean {
+  const actorCode = (actor.code || actor.username || actor.id || "").trim().toLowerCase();
+  const actorName = (actor.name || "").trim().toLowerCase();
+  const docCode = (doc.tsReviewerCode || "").trim().toLowerCase();
+  const docName = (doc.tsReviewerName || "").trim().toLowerCase();
+  if (!docCode && !docName) return false;
+  return Boolean((docCode && actorCode && docCode === actorCode) || (docName && actorName && docName === actorName));
+}
+
+export function isSkpSignedByActor(
+  doc: Pick<SkpDocument, "tsSignedByCode" | "tsSignedByName" | "tsReviewerCode" | "tsReviewerName">,
+  actor: DemoAccount
+): boolean {
+  const actorCode = (actor.code || actor.username || actor.id || "").trim().toLowerCase();
+  const actorName = (actor.name || "").trim().toLowerCase();
+  const signCode = (doc.tsSignedByCode || doc.tsReviewerCode || "").trim().toLowerCase();
+  const signName = (doc.tsSignedByName || doc.tsReviewerName || "").trim().toLowerCase();
+  if (!signCode && !signName) return true; // legacy data tanpa signer spesifik
+  return Boolean((signCode && actorCode && signCode === actorCode) || (signName && actorName && signName === actorName));
 }
 
 function buildSkpSnapshot(doc: SkpDocument): Record<string, string> {
@@ -468,6 +531,11 @@ export async function fetchSkpDocuments(): Promise<SkpDocument[]> {
             claimStatus: (d.claim_status as "Belum" | "Sudah") || "Belum",
             claimAmount: d.claim_amount != null ? Number(d.claim_amount) : undefined,
             claimDeadlineDays: meta.claimDeadlineDays,
+            tsReviewerCode: meta.tsReviewerCode,
+            tsReviewerName: meta.tsReviewerName,
+            tsReviewClaimedAt: meta.tsReviewClaimedAt,
+            tsSignedByCode: meta.tsSignedByCode,
+            tsSignedByName: meta.tsSignedByName,
             notRunningReason: d.not_running_reason || undefined,
             isAdditionalStore: Boolean(d.is_additional_store),
             tsSignature: d.ts_signature || undefined,
@@ -823,12 +891,13 @@ export async function reviewAndSendToTs(
     await persistSkpUpdate(target);
     pushNotification({
       targetRole: "TS",
+      targetUserCode: wasRevision ? target.tsReviewerCode : undefined,
       title: wasRevision
-        ? `SKP Hasil Revisi FC Siap TTD TS (${target.skpNumber})`
+        ? `SKP Hasil Revisi FC Siap TTD (${target.skpNumber})`
         : `SKP Menunggu TTD TS (${target.skpNumber})`,
       body: wasRevision
-        ? `FC (${actor.name}) telah memperbaiki SKP toko ${target.store} (${target.city}) dan mengirim ulang untuk TTD TS.`
-        : `Toko ${target.store} (${target.city}) siap ditandatangani oleh ${target.ts}.`,
+        ? `FC (${actor.name}) telah memperbaiki SKP toko ${target.store} (${target.city}) dan mengirim ulang khusus ke ${target.tsReviewerName || target.ts} untuk TTD.`
+        : `Toko ${target.store} (${target.city}) siap diambil & ditandatangani oleh ${target.ts}.`,
       moduleKey: "skp",
     });
     logAudit({
@@ -836,11 +905,100 @@ export async function reviewAndSendToTs(
       actorRole: actor.role,
       action: wasRevision ? "RESUBMIT_SKP_TS" : "SEND_SKP_TS",
       module: "SKP Otomatis",
-      detail: `${target.skpNumber} dikirim ke ${target.ts}`,
+      detail: `${target.skpNumber} dikirim ke ${target.tsReviewerName || target.ts}`,
     });
   }
   notifyChange();
   return next;
+}
+
+/**
+ * Anti-tabrakan multi-TS: TS mengambil / keep SKP agar tidak direview/TTD bersamaan oleh TS lain.
+ */
+export async function claimSkpForTsReview(
+  id: string,
+  actor: DemoAccount
+): Promise<{ success: boolean; list?: SkpDocument[]; error?: string }> {
+  const current = await fetchSkpDocuments();
+  const existing = current.find((d) => d.id === id);
+  if (!existing) return { success: false, error: "Dokumen SKP tidak ditemukan." };
+  if (existing.status !== "Menunggu TTD TS") {
+    return { success: false, error: "SKP tidak sedang dalam antrean Menunggu TTD TS." };
+  }
+  if (existing.tsReviewerName && !isSkpHeldByActor(existing, actor) && actor.level !== "master") {
+    return {
+      success: false,
+      error: `SKP ini sudah di-keep & sedang direview oleh ${existing.tsReviewerName}.`,
+    };
+  }
+
+  const actorCode = actor.code || actor.username || actor.id;
+  let target: SkpDocument | undefined;
+  const next = current.map((d) => {
+    if (d.id !== id) return d;
+    target = {
+      ...d,
+      tsReviewerCode: actorCode,
+      tsReviewerName: actor.name,
+      tsReviewClaimedAt: new Date().toISOString(),
+    };
+    return target;
+  });
+  saveSkpListCache(next);
+  if (target) {
+    await persistSkpUpdate(target);
+    logAudit({
+      actorName: actor.name,
+      actorRole: actor.role,
+      action: "CLAIM_SKP_TS_REVIEW",
+      module: "SKP Otomatis",
+      detail: `${target.skpNumber} diambil/di-keep untuk review oleh TS ${actor.name}`,
+    });
+  }
+  notifyChange();
+  return { success: true, list: next };
+}
+
+/**
+ * Melepas keep/lock review TS agar bisa diambil oleh TS lain (hanya pemegang lock atau Admin/Master).
+ */
+export async function releaseSkpTsReview(
+  id: string,
+  actor: DemoAccount
+): Promise<{ success: boolean; list?: SkpDocument[]; error?: string }> {
+  const current = await fetchSkpDocuments();
+  const existing = current.find((d) => d.id === id);
+  if (!existing) return { success: false, error: "Dokumen SKP tidak ditemukan." };
+  if (existing.tsReviewerName && !isSkpHeldByActor(existing, actor) && actor.level !== "master") {
+    return {
+      success: false,
+      error: `Hanya ${existing.tsReviewerName} (atau Admin) yang dapat melepas keep review SKP ini.`,
+    };
+  }
+  let target: SkpDocument | undefined;
+  const next = current.map((d) => {
+    if (d.id !== id) return d;
+    target = {
+      ...d,
+      tsReviewerCode: undefined,
+      tsReviewerName: undefined,
+      tsReviewClaimedAt: undefined,
+    };
+    return target;
+  });
+  saveSkpListCache(next);
+  if (target) {
+    await persistSkpUpdate(target);
+    logAudit({
+      actorName: actor.name,
+      actorRole: actor.role,
+      action: "RELEASE_SKP_TS_REVIEW",
+      module: "SKP Otomatis",
+      detail: `Keep review ${target.skpNumber} dilepas oleh ${actor.name}`,
+    });
+  }
+  notifyChange();
+  return { success: true, list: next };
 }
 
 export async function requestSkpRevisionFromTs(
@@ -853,6 +1011,18 @@ export async function requestSkpRevisionFromTs(
     return { success: false, error: "Catatan revisi wajib diisi sebelum dikembalikan ke FC." };
   }
   const current = await fetchSkpDocuments();
+  const existing = current.find((d) => d.id === id);
+  if (
+    existing?.tsReviewerName &&
+    !isSkpHeldByActor(existing, actor) &&
+    actor.level !== "master"
+  ) {
+    return {
+      success: false,
+      error: `SKP ini sedang di-keep oleh ${existing.tsReviewerName}, tidak dapat direvisi oleh TS lain.`,
+    };
+  }
+  const actorCode = actor.code || actor.username || actor.id;
   let target: SkpDocument | undefined;
   const next = current.map((d) => {
     if (d.id !== id) return d;
@@ -868,9 +1038,13 @@ export async function requestSkpRevisionFromTs(
       toStatus: "Revisi dari TS",
       beforeSnapshot: buildSkpSnapshot(d),
     };
+    // Tetap PIN kepemilikan review ke TS yang meminta revisi agar saat FC kirim ulang langsung masuk ke TS ini!
     target = {
       ...d,
       status: "Revisi dari TS",
+      tsReviewerCode: d.tsReviewerCode || actorCode,
+      tsReviewerName: d.tsReviewerName || actor.name,
+      tsReviewClaimedAt: d.tsReviewClaimedAt || new Date().toISOString(),
       revisionHistory: [...(d.revisionHistory || []), entry],
     };
     return target;
@@ -880,7 +1054,7 @@ export async function requestSkpRevisionFromTs(
     await persistSkpUpdate(target);
     pushNotification({
       targetRole: "FC",
-      title: `Revisi SKP dari TS (${target.skpNumber})`,
+      title: `Revisi SKP dari TS ${actor.name} (${target.skpNumber})`,
       body: `${actor.name} mengembalikan SKP toko ${target.store} untuk revisi: "${cleanNote}"`,
       moduleKey: "skp",
     });
@@ -889,7 +1063,7 @@ export async function requestSkpRevisionFromTs(
       actorRole: actor.role,
       action: "REVISE_SKP_TS_TO_FC",
       module: "SKP Otomatis",
-      detail: `${target.skpNumber} dikembalikan ke FC: ${cleanNote}`,
+      detail: `${target.skpNumber} dikembalikan ke FC oleh ${actor.name}: ${cleanNote}`,
     });
   }
   notifyChange();
@@ -902,12 +1076,26 @@ export async function signSkpAsTs(
   signatureText: string
 ): Promise<SkpDocument[]> {
   const current = await fetchSkpDocuments();
+  const existing = current.find((d) => d.id === id);
+  if (
+    existing?.tsReviewerName &&
+    !isSkpHeldByActor(existing, actor) &&
+    actor.level !== "master"
+  ) {
+    return current;
+  }
+  const actorCode = actor.code || actor.username || actor.id;
   let target: SkpDocument | undefined;
   const next = current.map((d) => {
     if (d.id !== id) return d;
     target = {
       ...d,
       status: "Sudah TTD",
+      tsReviewerCode: actorCode,
+      tsReviewerName: actor.name,
+      tsReviewClaimedAt: d.tsReviewClaimedAt || new Date().toISOString(),
+      tsSignedByCode: actorCode,
+      tsSignedByName: actor.name,
       tsSignature: signatureText || `TTD_TS_${actor.name}`,
       tsSignedAt: new Date().toISOString().split("T")[0],
     };
@@ -933,6 +1121,263 @@ export async function signSkpAsTs(
       action: "SIGN_SKP_TS",
       module: "SKP Otomatis",
       detail: `${target.skpNumber} ditandatangani TS`,
+    });
+  }
+  notifyChange();
+  return next;
+}
+
+export async function cancelSendSkpToTs(
+  id: string,
+  actor: DemoAccount
+): Promise<SkpDocument[]> {
+  const current = await fetchSkpDocuments();
+  let target: SkpDocument | undefined;
+  const next = current.map((d) => {
+    if (d.id !== id) return d;
+    if (d.status !== "Menunggu TTD TS" && d.status !== "Revisi dari TS") return d;
+    const entry: SkpRevisionEntry = {
+      id: `rev-${Date.now()}`,
+      at: new Date().toISOString(),
+      actorName: actor.name,
+      actorRole: actor.role,
+      stage: "FC_RESUBMIT_TS",
+      stageLabel: "FC Batalkan Kirim ke TS",
+      note: "Pengiriman SKP ke TS dibatalkan oleh FC dan dikembalikan ke Draft FC.",
+      fromStatus: d.status,
+      toStatus: "Draft FC",
+    };
+    target = {
+      ...d,
+      status: "Draft FC",
+      revisionHistory: [...(d.revisionHistory || []), entry],
+    };
+    return target;
+  });
+  saveSkpListCache(next);
+  if (target) {
+    await persistSkpUpdate(target);
+    pushNotification({
+      targetRole: "TS",
+      title: `Pengiriman SKP Dibatalkan FC (${target.skpNumber})`,
+      body: `FC (${actor.name}) membatalkan pengiriman SKP toko ${target.store} (${target.city}) dan menariknya kembali ke Draft FC.`,
+      moduleKey: "skp",
+    });
+    logAudit({
+      actorName: actor.name,
+      actorRole: actor.role,
+      action: "CANCEL_SEND_SKP_TS",
+      module: "SKP Otomatis",
+      detail: `${target.skpNumber} dibatalkan kirim ke TS -> Draft FC`,
+    });
+  }
+  notifyChange();
+  return next;
+}
+
+export async function cancelTsSignature(
+  id: string,
+  actor: DemoAccount
+): Promise<SkpDocument[]> {
+  const current = await fetchSkpDocuments();
+  let target: SkpDocument | undefined;
+  const next = current.map((d) => {
+    if (d.id !== id) return d;
+    if (d.status !== "Sudah TTD") return d;
+    const entry: SkpRevisionEntry = {
+      id: `rev-${Date.now()}`,
+      at: new Date().toISOString(),
+      actorName: actor.name,
+      actorRole: actor.role,
+      stage: "TS_TO_FC",
+      stageLabel: "TS Batalkan TTD",
+      note: "Tanda tangan TS dibatalkan dan SKP dikembalikan ke status Menunggu TTD TS (ditarik dari daftar SKP Salesman).",
+      fromStatus: d.status,
+      toStatus: "Menunggu TTD TS",
+    };
+    target = {
+      ...d,
+      status: "Menunggu TTD TS",
+      tsSignature: undefined,
+      tsSignedAt: undefined,
+      tsSignedByCode: undefined,
+      tsSignedByName: undefined,
+      // Tetap keep review pada TS yang membatalkan agar tidak langsung direbut TS lain
+      tsReviewerCode: d.tsReviewerCode || actor.code || actor.username || actor.id,
+      tsReviewerName: d.tsReviewerName || actor.name,
+      revisionHistory: [...(d.revisionHistory || []), entry],
+    };
+    return target;
+  });
+  saveSkpListCache(next);
+  if (target) {
+    await persistSkpUpdate(target);
+    pushNotification({
+      targetRole: "FC",
+      title: `TTD TS Dibatalkan (${target.skpNumber})`,
+      body: `TS (${actor.name}) membatalkan TTD pada SKP toko ${target.store} (${target.city}). Status kembali ke Menunggu TTD TS.`,
+      moduleKey: "skp",
+    });
+    pushNotification({
+      targetRole: "Salesman",
+      targetUserCode: target.salesmanCode,
+      title: `SKP Ditarik Sementara oleh TS (${target.skpNumber})`,
+      body: `TS (${actor.name}) membatalkan TTD SKP toko ${target.store}. Dokumen akan tampil kembali setelah di-TTD ulang oleh TS.`,
+      moduleKey: "skp",
+    });
+    logAudit({
+      actorName: actor.name,
+      actorRole: actor.role,
+      action: "CANCEL_TS_SIGNATURE",
+      module: "SKP Otomatis",
+      detail: `${target.skpNumber} TTD TS dibatalkan -> Menunggu TTD TS`,
+    });
+  }
+  notifyChange();
+  return next;
+}
+
+export async function cancelSalesmanSkpReport(
+  id: string,
+  actor: DemoAccount
+): Promise<SkpDocument[]> {
+  const current = await fetchSkpDocuments();
+  let target: SkpDocument | undefined;
+  const next = current.map((d) => {
+    if (d.id !== id) return d;
+    if (d.status !== "Menunggu Verifikasi FC") return d;
+    const entry: SkpRevisionEntry = {
+      id: `rev-${Date.now()}`,
+      at: new Date().toISOString(),
+      actorName: actor.name,
+      actorRole: actor.role,
+      stage: "SALESMAN_RESUBMIT",
+      stageLabel: "Salesman Batalkan Kirim Laporan",
+      note: "Laporan pelaksanaan program (Jalan/Tidak Jalan) ditarik kembali oleh Salesman sebelum diverifikasi FC.",
+      fromStatus: d.status,
+      toStatus: "Sudah TTD",
+    };
+    target = {
+      ...d,
+      status: "Sudah TTD",
+      notRunningReason: undefined,
+      revisionHistory: [...(d.revisionHistory || []), entry],
+    };
+    return target;
+  });
+  saveSkpListCache(next);
+  if (target) {
+    await persistSkpUpdate(target);
+    pushNotification({
+      targetRole: "FC",
+      title: `Laporan SKP Dibatalkan Salesman (${target.skpNumber})`,
+      body: `Salesman (${actor.name}) membatalkan pengiriman laporan program toko ${target.store} (${target.city}). Status kembali ke Sudah TTD.`,
+      moduleKey: "skp",
+    });
+    logAudit({
+      actorName: actor.name,
+      actorRole: actor.role,
+      action: "CANCEL_SALESMAN_SKP_REPORT",
+      module: "SKP Otomatis",
+      detail: `${target.skpNumber} laporan ditarik kembali oleh Salesman -> Sudah TTD`,
+    });
+  }
+  notifyChange();
+  return next;
+}
+
+export async function withdrawAdditionalStoreToDraft(
+  id: string,
+  actor: DemoAccount
+): Promise<SkpDocument[]> {
+  const current = await fetchSkpDocuments();
+  let target: SkpDocument | undefined;
+  const next = current.map((d) => {
+    if (d.id !== id) return d;
+    if (d.status !== "Pengajuan Toko Baru") return d;
+    target = { ...d, status: "Draft Salesman" };
+    return target;
+  });
+  saveSkpListCache(next);
+  if (target) {
+    await persistSkpUpdate(target);
+    logAudit({
+      actorName: actor.name,
+      actorRole: actor.role,
+      action: "WITHDRAW_ADD_STORE_DRAFT",
+      module: "SKP Otomatis",
+      detail: `${target.skpNumber} (${target.store}) ditarik ke Draft Salesman`,
+    });
+  }
+  notifyChange();
+  return next;
+}
+
+export async function resubmitAdditionalStoreDraft(
+  id: string,
+  actor: DemoAccount
+): Promise<SkpDocument[]> {
+  const current = await fetchSkpDocuments();
+  let target: SkpDocument | undefined;
+  const next = current.map((d) => {
+    if (d.id !== id) return d;
+    if (d.status !== "Draft Salesman") return d;
+    target = { ...d, status: "Pengajuan Toko Baru" };
+    return target;
+  });
+  saveSkpListCache(next);
+  if (target) {
+    await persistSkpUpdate(target);
+    pushNotification({
+      targetRole: "FC",
+      title: `Pengajuan Tambah Toko Baru (${target.skpNumber})`,
+      body: `Salesman ${actor.name} mengirim ulang pengajuan toko baru "${target.store}" (${target.city}) untuk direview FC.`,
+      moduleKey: "skp",
+    });
+    logAudit({
+      actorName: actor.name,
+      actorRole: actor.role,
+      action: "RESUBMIT_ADD_STORE_DRAFT",
+      module: "SKP Otomatis",
+      detail: `${target.skpNumber} (${target.store}) dikirim ulang ke FC`,
+    });
+  }
+  notifyChange();
+  return next;
+}
+
+export async function cancelRejectAdditionalStore(
+  id: string,
+  actor: DemoAccount
+): Promise<SkpDocument[]> {
+  const current = await fetchSkpDocuments();
+  let target: SkpDocument | undefined;
+  const next = current.map((d) => {
+    if (d.id !== id) return d;
+    if (d.status !== "Ditolak FC") return d;
+    target = {
+      ...d,
+      status: "Pengajuan Toko Baru",
+      notRunningReason: undefined,
+    };
+    return target;
+  });
+  saveSkpListCache(next);
+  if (target) {
+    await persistSkpUpdate(target);
+    pushNotification({
+      targetRole: "Salesman",
+      targetUserCode: target.salesmanCode,
+      title: `Penolakan Tambah Toko Dibatalkan FC (${target.skpNumber})`,
+      body: `FC (${actor.name}) membatalkan penolakan toko "${target.store}" (${target.city}). Status kembali ke Pengajuan Toko Baru untuk direview ulang.`,
+      moduleKey: "skp",
+    });
+    logAudit({
+      actorName: actor.name,
+      actorRole: actor.role,
+      action: "CANCEL_REJECT_ADD_STORE",
+      module: "SKP Otomatis",
+      detail: `${target.skpNumber} (${target.store}) batal ditolak -> Pengajuan Toko Baru`,
     });
   }
   notifyChange();

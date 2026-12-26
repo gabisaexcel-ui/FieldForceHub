@@ -1,4 +1,15 @@
-import { CalendarRange, Check, Clock, Edit2, Save, ShieldCheck, Trash2, X } from "lucide-react";
+import {
+  Building2,
+  CalendarRange,
+  Check,
+  Clock,
+  Edit2,
+  Save,
+  ShieldCheck,
+  Trash2,
+  Upload,
+  X,
+} from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import {
   DEFAULT_ATTENDANCE_SETTINGS,
@@ -18,9 +29,19 @@ import {
   type AttendanceSettingHistoryItem,
 } from "../../lib/masterDataService";
 import { getAuditLogs } from "../../lib/notificationService";
+import {
+  DEFAULT_APP_BRANDING,
+  fetchAppBranding,
+  fetchLetterheadConfig,
+  getBrandInitials,
+  saveAppBranding,
+  uploadAppBrandLogo,
+  type AppBrandingConfig,
+} from "../../lib/orgConfigService";
 import { resetAllOperationalData } from "../../lib/resetDataService";
 import type { AuditLogEntry, CarryOverPolicy, DemoAccount } from "../../types";
-import { appConfirm } from "../AppDialog";
+import { appAlert, appConfirm } from "../AppDialog";
+import { NumberInput } from "../NumericInput";
 import { SearchableSelect } from "../SearchableSelect";
 
 const MONTH_OPTIONS = [
@@ -88,6 +109,11 @@ export function SettingsModule({
   const [logs, setLogs] = useState<AuditLogEntry[]>([]);
   const [resetting, setResetting] = useState(false);
 
+  // Branding Aplikasi & Perusahaan (Khusus Administrator)
+  const [branding, setBranding] = useState<AppBrandingConfig>(DEFAULT_APP_BRANDING);
+  const [uploadingBrandLogo, setUploadingBrandLogo] = useState(false);
+  const [savingBranding, setSavingBranding] = useState(false);
+
   // Carry-Over per Tahun state
   const [carryOverList, setCarryOverList] = useState<CarryOverPolicy[]>([]);
   const [coYear, setCoYear] = useState<number>(() => new Date().getFullYear());
@@ -98,15 +124,17 @@ export function SettingsModule({
   const [savingCarryOver, setSavingCarryOver] = useState(false);
 
   const loadData = useCallback(async () => {
-    const [s, policies, history] = await Promise.all([
+    const [s, policies, history, brand] = await Promise.all([
       fetchAttendanceSettings(),
       fetchCarryOverPolicies(),
       fetchAttendanceSettingsHistory(),
+      fetchAppBranding(),
     ]);
     setSettings(s);
     setSavedSettingsSnapshot(s);
     setCarryOverList(policies);
     setSettingsHistory(history);
+    setBranding(brand);
     setLogs(getAuditLogs());
   }, []);
 
@@ -243,14 +271,54 @@ export function SettingsModule({
     }
   };
 
+  const handleBrandLogoPick = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingBrandLogo(true);
+    try {
+      const uploaded = await uploadAppBrandLogo(file);
+      const nextCfg: AppBrandingConfig = {
+        ...branding,
+        logoKey: uploaded.logoKey,
+        logoName: uploaded.logoName,
+        logoDataUrl: uploaded.logoDataUrl,
+      };
+      setBranding(nextCfg);
+      const saved = await saveAppBranding(nextCfg, account.name);
+      setBranding(saved);
+      onToast(`Logo aplikasi "${file.name}" berhasil diperbarui!`);
+    } catch (err: any) {
+      await appAlert({
+        tone: "danger",
+        title: "Gagal Upload Logo",
+        message: err?.message || "Gagal memproses file logo.",
+      });
+    } finally {
+      setUploadingBrandLogo(false);
+      e.target.value = "";
+    }
+  };
+
+  const handleSaveBranding = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingBranding(true);
+    try {
+      const saved = await saveAppBranding(branding, account.name);
+      setBranding(saved);
+      onToast(`Branding sistem "${saved.brandName} - ${saved.systemName}" berhasil disimpan!`);
+    } finally {
+      setSavingBranding(false);
+    }
+  };
+
   return (
     <div className="module-container">
       <div className="module-header-row">
         <div>
-          <span className="eyebrow-tag">ADMINISTRASI • SETTINGS &amp; AUDIT</span>
-          <h1 className="module-title">Settings, Carry-Over Cuti &amp; Audit Trail</h1>
+          <span className="eyebrow-tag">ADMINISTRASI • SETTING SISTEM</span>
+          <h1 className="module-title">Setting Sistem &amp; Audit Trail</h1>
           <p className="module-desc">
-            Konfigurasi aturan carry-over cuti per tahun, jam masuk &amp; toleransi kehadiran, matriks hak akses, dan log aktivitas sistem.
+            Kelola identitas branding perusahaan &amp; sistem, carry-over cuti per tahun, jam masuk &amp; toleransi kehadiran, matriks hak akses, dan log aktivitas.
           </p>
         </div>
 
@@ -263,6 +331,150 @@ export function SettingsModule({
           <Trash2 size={15} /> {resetting ? "Menghapus Data..." : "Hapus Semua Data Operasional"}
         </button>
       </div>
+
+      {/* PENGATURAN BRANDING PERUSAHAAN, LOGO & NAMA SISTEM (KHUSUS ADMINISTRATOR) */}
+      <article className="panel" style={{ marginBottom: 18 }}>
+        <div className="panel-top-row">
+          <div>
+            <h2 className="panel-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <Building2 size={17} className="text-blue" />
+              Branding Perusahaan, Logo &amp; Nama Sistem
+            </h2>
+            <p className="muted-text" style={{ margin: "4px 0 0", fontSize: 12.5 }}>
+              Mengatur nama perusahaan, nama sistem, dan logo yang tampil di Sidebar, Topbar Mobile, Halaman Login, serta judul tab browser.
+            </p>
+          </div>
+          <span className="count-pill">Administrator</span>
+        </div>
+
+        <div className="dual-col-panel-grid" style={{ marginTop: 12 }}>
+          <form onSubmit={(e) => void handleSaveBranding(e)}>
+            <div className="input-row-dual">
+              <div className="input-group">
+                <label>Nama Perusahaan:</label>
+                <input
+                  placeholder="Contoh: GFF BLESSCOM"
+                  value={branding.brandName}
+                  onChange={(e) => setBranding((p) => ({ ...p, brandName: e.target.value }))}
+                  required
+                />
+              </div>
+              <div className="input-group">
+                <label>Nama Sistem / Aplikasi:</label>
+                <input
+                  placeholder="Contoh: FieldForce Hub"
+                  value={branding.systemName}
+                  onChange={(e) => setBranding((p) => ({ ...p, systemName: e.target.value }))}
+                  required
+                />
+              </div>
+            </div>
+
+            <div className="input-group">
+              <label>Logo Aplikasi / Sidebar (PNG / JPG / SVG):</label>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <label
+                  className="btn-soft-action"
+                  style={{ cursor: uploadingBrandLogo ? "wait" : "pointer", margin: 0 }}
+                >
+                  <Upload size={14} />{" "}
+                  {uploadingBrandLogo
+                    ? "Mengupload..."
+                    : branding.logoDataUrl
+                    ? "Ganti Logo"
+                    : "Upload Logo"}
+                  <input
+                    type="file"
+                    accept="image/*"
+                    disabled={uploadingBrandLogo}
+                    style={{ display: "none" }}
+                    onChange={(e) => void handleBrandLogoPick(e)}
+                  />
+                </label>
+
+                <button
+                  type="button"
+                  className="btn-soft-action"
+                  onClick={async () => {
+                    const lh = await fetchLetterheadConfig();
+                    if (!lh.logoDataUrl) {
+                      await appAlert({
+                        tone: "info",
+                        title: "Logo Kop Surat Belum Ada",
+                        message: "Upload logo terlebih dahulu di menu Setting -> Kop Surat.",
+                      });
+                      return;
+                    }
+                    const nextCfg: AppBrandingConfig = {
+                      ...branding,
+                      logoKey: lh.logoKey,
+                      logoName: lh.logoName || "logo-kop-surat.png",
+                      logoDataUrl: lh.logoDataUrl,
+                    };
+                    setBranding(nextCfg);
+                    const saved = await saveAppBranding(nextCfg, account.name);
+                    setBranding(saved);
+                    onToast("Logo Kop Surat berhasil diterapkan ke Sidebar & Login!");
+                  }}
+                >
+                  Pakai Logo Kop Surat
+                </button>
+
+                {branding.logoDataUrl && (
+                  <button
+                    type="button"
+                    className="btn-table-action danger"
+                    onClick={async () => {
+                      const nextCfg: AppBrandingConfig = {
+                        ...branding,
+                        logoKey: undefined,
+                        logoName: undefined,
+                        logoDataUrl: undefined,
+                      };
+                      setBranding(nextCfg);
+                      const saved = await saveAppBranding(nextCfg, account.name);
+                      setBranding(saved);
+                      onToast("Logo aplikasi dihapus (kembali ke monogram inisial).");
+                    }}
+                  >
+                    <Trash2 size={12} /> Hapus Logo
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <button type="submit" className="btn-primary-action" disabled={savingBranding}>
+              <Save size={14} /> {savingBranding ? "Menyimpan..." : "Simpan Branding Sistem"}
+            </button>
+          </form>
+
+          {/* Live Preview Sidebar Branding */}
+          <div className="admin-brand-preview-card">
+            <span className="admin-brand-preview-label">Live Preview Header Sidebar</span>
+            <div className="admin-brand-preview-sidebar">
+              <div className={`brand-mark-circle ${branding.logoDataUrl ? "has-logo" : ""}`}>
+                {branding.logoDataUrl ? (
+                  <img src={branding.logoDataUrl} alt={branding.brandName} />
+                ) : (
+                  <span className="brand-monogram">{getBrandInitials(branding.brandName)}</span>
+                )}
+              </div>
+              <div className="brand-text">
+                <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                  <strong>{branding.brandName || "NAMA PERUSAHAAN"}</strong>
+                  <span className="badge-level-chip master" style={{ fontSize: 9, padding: "1px 5px" }}>
+                    ADMIN
+                  </span>
+                </div>
+                <small>{branding.systemName || "Nama Sistem"}</small>
+              </div>
+            </div>
+            <small className="muted-text" style={{ display: "block", marginTop: 10 }}>
+              Perubahan nama &amp; logo langsung aktif di seluruh akun (FC, MD, MDPS, Salesman, TS, KAM) secara realtime.
+            </small>
+          </div>
+        </div>
+      </article>
 
       {/* PENGATURAN CARRY-OVER CUTI PER TAHUN (KHUSUS ADMINISTRATOR) */}
       <article className="panel" style={{ marginBottom: 18 }}>
@@ -284,12 +496,11 @@ export function SettingsModule({
             <div className="input-row-dual">
               <div className="input-group">
                 <label>Tahun Berlaku:</label>
-                <input
-                  type="number"
+                <NumberInput
                   min={2024}
                   max={2050}
                   value={coYear}
-                  onChange={(e) => setCoYear(Number(e.target.value))}
+                  onChange={setCoYear}
                   required
                 />
               </div>
@@ -310,38 +521,38 @@ export function SettingsModule({
 
             <div className="input-row-dual">
               <div className="input-group">
-                <label>Maks. Hari Carry-Over (hari):</label>
-                <input
-                  type="number"
+                <label>Maks. Hari Carry-Over:</label>
+                <NumberInput
                   min={0}
                   max={12}
+                  suffix="hari"
                   value={coMaxDays}
-                  onChange={(e) => setCoMaxDays(Number(e.target.value))}
+                  onChange={setCoMaxDays}
                   required
                 />
               </div>
 
               <div className="input-group">
-                <label>Jatah Cuti Tahunan (hari/thn):</label>
-                <input
-                  type="number"
+                <label>Jatah Cuti Tahunan:</label>
+                <NumberInput
                   min={0}
                   max={30}
+                  suffix="hari/thn"
                   value={coAnnualQuota}
-                  onChange={(e) => setCoAnnualQuota(Number(e.target.value))}
+                  onChange={setCoAnnualQuota}
                   required
                 />
               </div>
             </div>
 
             <div className="input-group">
-              <label>Maksimal Pengambilan Cuti per Bulan (hari/bln):</label>
-              <input
-                type="number"
+              <label>Maksimal Pengambilan Cuti per Bulan:</label>
+              <NumberInput
                 min={1}
                 max={12}
+                suffix="hari/bln"
                 value={coMaxPerMonth}
-                onChange={(e) => setCoMaxPerMonth(Number(e.target.value))}
+                onChange={setCoMaxPerMonth}
                 required
               />
             </div>
@@ -443,57 +654,50 @@ export function SettingsModule({
                 />
               </div>
               <div className="input-group">
-                <label>Batas Aman / Safe (menit):</label>
-                <input
-                  type="number"
+                <label>Batas Aman / Safe:</label>
+                <NumberInput
                   min={0}
+                  suffix="menit"
                   value={settings.safeGraceMinutes}
-                  onChange={(e) =>
-                    setSettings((s) => ({ ...s, safeGraceMinutes: Number(e.target.value) }))
-                  }
+                  onChange={(val) => setSettings((s) => ({ ...s, safeGraceMinutes: val }))}
                 />
               </div>
             </div>
 
             <div className="input-row-dual">
               <div className="input-group">
-                <label>Batas Alert Terlambat (menit):</label>
-                <input
-                  type="number"
+                <label>Batas Alert Terlambat:</label>
+                <NumberInput
                   min={1}
+                  suffix="menit"
                   value={settings.alertThresholdMinutes}
-                  onChange={(e) =>
-                    setSettings((s) => ({ ...s, alertThresholdMinutes: Number(e.target.value) }))
-                  }
+                  onChange={(val) => setSettings((s) => ({ ...s, alertThresholdMinutes: val }))}
                 />
               </div>
               <div className="input-group">
-                <label>Batas Warning Sangat Terlambat (menit):</label>
-                <input
-                  type="number"
+                <label>Batas Warning Sangat Terlambat:</label>
+                <NumberInput
                   min={5}
+                  suffix="menit"
                   value={settings.warningThresholdMinutes}
-                  onChange={(e) =>
-                    setSettings((s) => ({ ...s, warningThresholdMinutes: Number(e.target.value) }))
-                  }
+                  onChange={(val) => setSettings((s) => ({ ...s, warningThresholdMinutes: val }))}
                 />
               </div>
             </div>
 
             <div className="input-group">
-              <label>Buka Absensi Sebelum Jam Masuk (H-Menit; 0 = tanpa batas):</label>
+              <label>Buka Absensi Sebelum Jam Masuk (0 = tanpa batas):</label>
               <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-                <input
-                  type="number"
+                <NumberInput
                   min={0}
                   max={720}
-                  step={15}
-                  style={{ width: 110 }}
+                  suffix="mnt"
+                  style={{ width: 135 }}
                   value={settings.earlyCheckInMinutes}
-                  onChange={(e) =>
+                  onChange={(val) =>
                     setSettings((s) => ({
                       ...s,
-                      earlyCheckInMinutes: Math.max(0, Number(e.target.value)),
+                      earlyCheckInMinutes: Math.max(0, val),
                     }))
                   }
                 />
@@ -533,10 +737,12 @@ export function SettingsModule({
               >
                 {settings.earlyCheckInMinutes > 0 ? (
                   <>
-                    Presensi dibuka mulai <strong>{earlyPreview.openTimeStr} WIB</strong> (
+                    Presensi dibuka mulai <strong>{earlyPreview.openDisplayLabel}</strong> (
                     {formatEarlyWindowLabel(settings.earlyCheckInMinutes)} sebelum jam masuk{" "}
-                    <strong>{settings.workStartTime.slice(0, 5)} WIB</strong>). Sebelum jam tersebut
-                    tombol absen terkunci otomatis.
+                    <strong>{settings.workStartTime.slice(0, 5)} WIB</strong>).{" "}
+                    {earlyPreview.crossesMidnight
+                      ? "Karena melewati tengah malam, absen sejak jam buka H-1 malam sebelumnya otomatis tercatat pada Tanggal Kerja hari berikutnya."
+                      : "Sebelum jam tersebut tombol absen terkunci otomatis."}
                   </>
                 ) : (
                   <>
@@ -688,13 +894,13 @@ export function SettingsModule({
                           <div>
                             <span className="muted-text">
                               {h.prevEarlyCheckInMinutes > 0
-                                ? `${prevOpen.openTimeStr} (${formatEarlyWindowLabel(h.prevEarlyCheckInMinutes)})`
+                                ? `${prevOpen.openDisplayLabel} (${formatEarlyWindowLabel(h.prevEarlyCheckInMinutes)})`
                                 : "Bebas"}
                             </span>
                             {" → "}
                             <strong>
                               {h.newEarlyCheckInMinutes > 0
-                                ? `${newOpen.openTimeStr} WIB (${formatEarlyWindowLabel(h.newEarlyCheckInMinutes)})`
+                                ? `${newOpen.openDisplayLabel} (${formatEarlyWindowLabel(h.newEarlyCheckInMinutes)})`
                                 : "Tanpa Batas"}
                             </strong>
                           </div>
@@ -818,14 +1024,13 @@ export function SettingsModule({
                   />
                 </div>
                 <div className="input-group">
-                  <label>Buka Absensi (H-Menit; 0 = Bebas):</label>
-                  <input
-                    type="number"
+                  <label>Buka Absensi (0 = Bebas):</label>
+                  <NumberInput
                     min={0}
                     max={720}
-                    step={15}
+                    suffix="mnt"
                     value={editHistEarly}
-                    onChange={(e) => setEditHistEarly(Math.max(0, Number(e.target.value)))}
+                    onChange={(val) => setEditHistEarly(Math.max(0, val))}
                     required
                   />
                 </div>
@@ -851,34 +1056,34 @@ export function SettingsModule({
 
               <div className="input-row-dual">
                 <div className="input-group">
-                  <label>Batas Aman / Safe (menit):</label>
-                  <input
-                    type="number"
+                  <label>Batas Aman / Safe:</label>
+                  <NumberInput
                     min={0}
+                    suffix="menit"
                     value={editHistSafe}
-                    onChange={(e) => setEditHistSafe(Number(e.target.value))}
+                    onChange={setEditHistSafe}
                     required
                   />
                 </div>
                 <div className="input-group">
-                  <label>Batas Alert (menit):</label>
-                  <input
-                    type="number"
+                  <label>Batas Alert:</label>
+                  <NumberInput
                     min={1}
+                    suffix="menit"
                     value={editHistAlert}
-                    onChange={(e) => setEditHistAlert(Number(e.target.value))}
+                    onChange={setEditHistAlert}
                     required
                   />
                 </div>
               </div>
 
               <div className="input-group">
-                <label>Batas Warning Sangat Terlambat (menit):</label>
-                <input
-                  type="number"
+                <label>Batas Warning Sangat Terlambat:</label>
+                <NumberInput
                   min={5}
+                  suffix="menit"
                   value={editHistWarn}
-                  onChange={(e) => setEditHistWarn(Number(e.target.value))}
+                  onChange={setEditHistWarn}
                   required
                 />
               </div>

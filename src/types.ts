@@ -54,6 +54,7 @@ export interface NavigationGroup {
 }
 
 export type RequestStatus =
+  | "Draft"
   | "Pending"
   | "FC Review"
   | "Approved"
@@ -106,19 +107,28 @@ export interface ExpenseClaim {
   role: OperationalRole;
   position: string;
   area: string;
-  type: "ATK" | "Parkir" | "PARKIR";
+  type: "ATK" | "Parkir" | "PARKIR" | "PRINT";
   amount: number;
   date: string;
   periodKey?: string;
   receiptPhoto?: string;
   receiptKey?: string;
   receiptName?: string;
-  status: "Pending" | "Approved" | "Rejected" | "Proses" | "Selesai";
+  status: "Draft" | "Pending" | "Approved" | "Rejected" | "Proses" | "Selesai";
   transferProof?: string;
   transferProofKey?: string;
   transferProofName?: string;
   notes?: string;
   rejectionReason?: string;
+  createdAt?: string;
+  refundRequired?: boolean;
+  refundStatus?: "waiting_user" | "submitted" | "verified";
+  refundBankInfo?: string;
+  refundProofKey?: string;
+  refundProofName?: string;
+  refundSubmittedAt?: string;
+  refundVerifiedAt?: string;
+  refundVerifiedBy?: string;
 }
 
 export interface MonthlyAttendanceRecord {
@@ -155,6 +165,7 @@ export type SkpProgramType = "Rafraksi" | "Promo Fund" | "Visibility" | "Rebate"
 
 export type SkpStatus =
   | "Draft FC"
+  | "Draft Salesman"
   | "Revisi dari TS"
   | "Pengajuan Toko Baru"
   | "Menunggu TTD TS"
@@ -231,6 +242,13 @@ export interface SkpDocument {
   claimDeadlineDays?: number | null;
   notRunningReason?: string;
   isAdditionalStore?: boolean;
+  /** Anti-tabrakan multi-TS: akun TS yang sedang keep/review (tetap pinned saat revisi & kirim ulang) */
+  tsReviewerCode?: string;
+  tsReviewerName?: string;
+  tsReviewClaimedAt?: string;
+  /** Identitas akun TS yang benar-benar menandatangani SKP */
+  tsSignedByCode?: string;
+  tsSignedByName?: string;
   tsSignature?: string;
   tsSignedAt?: string;
   signedProofKey?: string;
@@ -297,7 +315,7 @@ export interface ProgramTrackerItem {
   tsName?: string;
   targetRoles?: OperationalRole[];
   status: "Jalan" | "Tidak Jalan";
-  verificationStatus?: "Menunggu Verifikasi" | "Terverifikasi" | "Revisi";
+  verificationStatus?: "Draft" | "Menunggu Verifikasi" | "Terverifikasi" | "Revisi";
   verifiedBy?: string;
   verifiedAt?: string;
   claim: "Sudah" | "Belum" | "—";

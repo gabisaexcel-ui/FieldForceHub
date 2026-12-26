@@ -108,38 +108,106 @@ export function formatEarlyWindowLabel(earlyMinutes: number): string {
   return hrs > 0 ? `H-${hrs} jam ${mins} mnt` : `H-${mins} mnt`;
 }
 
+function parseTimeToMinutes(timeStr?: string, fallbackMinutes = 8 * 60): number {
+  if (!timeStr) return fallbackMinutes;
+  const parts = timeStr.trim().split(":");
+  const h = Number(parts[0]);
+  const m = Number(parts[1] ?? 0);
+  if (!Number.isFinite(h) || Number.isNaN(h)) return fallbackMinutes;
+  const safeH = Math.max(0, Math.min(23, Math.floor(h)));
+  const safeM =
+    Number.isFinite(m) && !Number.isNaN(m) ? Math.max(0, Math.min(59, Math.floor(m))) : 0;
+  return safeH * 60 + safeM;
+}
+
+export function addIsoDays(isoDate: string, deltaDays: number): string {
+  const [y, m, d] = isoDate.slice(0, 10).split("-").map(Number);
+  if (!y || !m || !d) return isoDate;
+  const dt = new Date(y, m - 1, d + deltaDays);
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(
+    dt.getDate()
+  ).padStart(2, "0")}`;
+}
+
 export function getEarlyCheckInWindowInfo(
   timeStr: string,
-  settings: AttendanceSettings = DEFAULT_ATTENDANCE_SETTINGS
+  settings: AttendanceSettings = DEFAULT_ATTENDANCE_SETTINGS,
+  options?: { workDate?: string; todayIso?: string }
 ): {
   isTooEarly: boolean;
   openTimeStr: string;
+  openDisplayLabel: string;
+  crossesMidnight: boolean;
+  isInNextDayWindow: boolean;
+  suggestedWorkDate: string | null;
   earlyCheckInMinutes: number;
   minutesUntilOpen: number;
 } {
   const earlyMins = Number(settings.earlyCheckInMinutes ?? DEFAULT_ATTENDANCE_SETTINGS.earlyCheckInMinutes);
-  const startParts = (settings.workStartTime || "08:00").split(":").map(Number);
-  const startMinutes = (startParts[0] || 8) * 60 + (startParts[1] || 0);
+  const startMinutes = parseTimeToMinutes(settings.workStartTime, 8 * 60);
+  const todayIso = options?.todayIso;
+  const targetWorkDate = options?.workDate || todayIso;
 
   if (!Number.isFinite(earlyMins) || earlyMins <= 0) {
     return {
       isTooEarly: false,
       openTimeStr: "00:00",
+      openDisplayLabel: "00:00 WIB",
+      crossesMidnight: false,
+      isInNextDayWindow: false,
+      suggestedWorkDate: todayIso || null,
       earlyCheckInMinutes: 0,
       minutesUntilOpen: 0,
     };
   }
 
-  const openMinutes = Math.max(0, startMinutes - earlyMins);
+  const rawOpen = startMinutes - earlyMins;
+  const crossesMidnight = rawOpen < 0;
+  const openMinutes = ((rawOpen % 1440) + 1440) % 1440;
   const openTimeStr = formatMinutesAsTime(openMinutes);
+  const openDisplayLabel = crossesMidnight ? `${openTimeStr} WIB (H-1)` : `${openTimeStr} WIB`;
 
-  const [h, m] = timeStr.split(":").map(Number);
-  const checkInMinutes = (h || 0) * 60 + (m || 0);
+  const checkInMinutes = parseTimeToMinutes(timeStr, 0);
+
+  if (crossesMidnight) {
+    const isInNextDayWindow = checkInMinutes >= openMinutes;
+    const tomorrowIso = todayIso ? addIsoDays(todayIso, 1) : null;
+    const suggestedWorkDate = isInNextDayWindow ? tomorrowIso : todayIso || null;
+
+    // Jika user memilih tanggal besok (H+1) padahal jam sekarang belum masuk jendela H-1 (misal < 23:00)
+    if (todayIso && tomorrowIso && targetWorkDate === tomorrowIso && !isInNextDayWindow) {
+      return {
+        isTooEarly: true,
+        openTimeStr,
+        openDisplayLabel,
+        crossesMidnight: true,
+        isInNextDayWindow: false,
+        suggestedWorkDate,
+        earlyCheckInMinutes: earlyMins,
+        minutesUntilOpen: openMinutes - checkInMinutes,
+      };
+    }
+
+    return {
+      isTooEarly: false,
+      openTimeStr,
+      openDisplayLabel,
+      crossesMidnight: true,
+      isInNextDayWindow,
+      suggestedWorkDate,
+      earlyCheckInMinutes: earlyMins,
+      minutesUntilOpen: 0,
+    };
+  }
 
   if (checkInMinutes < openMinutes) {
     return {
       isTooEarly: true,
       openTimeStr,
+      openDisplayLabel,
+      crossesMidnight: false,
+      isInNextDayWindow: false,
+      suggestedWorkDate: todayIso || null,
       earlyCheckInMinutes: earlyMins,
       minutesUntilOpen: openMinutes - checkInMinutes,
     };
@@ -148,6 +216,10 @@ export function getEarlyCheckInWindowInfo(
   return {
     isTooEarly: false,
     openTimeStr,
+    openDisplayLabel,
+    crossesMidnight: false,
+    isInNextDayWindow: false,
+    suggestedWorkDate: todayIso || null,
     earlyCheckInMinutes: earlyMins,
     minutesUntilOpen: 0,
   };
@@ -214,20 +286,24 @@ function saveLocalSettings(settings: AttendanceSettings) {
 
 export function computeAttendanceStatus(
   timeStr: string,
-  settings: AttendanceSettings = DEFAULT_ATTENDANCE_SETTINGS
+  settings: AttendanceSettings = DEFAULT_ATTENDANCE_SETTINGS,
+  options?: { workDate?: string; todayIso?: string }
 ): {
   statusKey: "great" | "safe" | "alert" | "warning";
   label: string;
   diffMinutes: number;
   description: string;
 } {
-  const [h, m] = timeStr.split(":").map(Number);
-  const checkInMinutes = (h || 0) * 60 + (m || 0);
+  const checkInMinutes = parseTimeToMinutes(timeStr, 0);
+  const startMinutes = parseTimeToMinutes(settings.workStartTime, 8 * 60);
 
-  const startParts = (settings.workStartTime || "08:00").split(":").map(Number);
-  const startMinutes = (startParts[0] || 8) * 60 + (startParts[1] || 0);
-
-  const diffMinutes = checkInMinutes - startMinutes;
+  // Jika check-in pada malam H-1 untuk shift lintas tengah malam hari berikutnya (workDate > todayIso)
+  const isCrossMidnightEarly = Boolean(
+    options?.workDate && options?.todayIso && options.workDate > options.todayIso
+  );
+  const diffMinutes = isCrossMidnightEarly
+    ? checkInMinutes - 1440 - startMinutes
+    : checkInMinutes - startMinutes;
 
   // 1. Tepat Waktu (<= Jam Masuk) -> Great
   if (diffMinutes <= 0) {
@@ -235,7 +311,9 @@ export function computeAttendanceStatus(
       statusKey: "great",
       label: "Great • Tepat Waktu",
       diffMinutes,
-      description: `Tepat waktu (hadir sebelum atau pukul ${settings.workStartTime.slice(0, 5)} WIB).`,
+      description: isCrossMidnightEarly
+        ? `Tepat waktu (hadir lebih awal H-1 pukul ${timeStr.slice(0, 5)} WIB untuk shift ${options?.workDate} pukul ${settings.workStartTime.slice(0, 5)} WIB).`
+        : `Tepat waktu (hadir sebelum atau pukul ${settings.workStartTime.slice(0, 5)} WIB).`,
     };
   }
 
@@ -600,8 +678,15 @@ export async function submitAttendance(
     if (options?.checkInTime) {
       // Buat timestamp dari workDate + checkInTime
       const [h, m] = options.checkInTime.split(":");
+      const parsedH = Number(h);
+      const parsedM = Number(m);
       const d = new Date(workDate);
-      d.setHours(Number(h) || 8, Number(m) || 0, 0, 0);
+      d.setHours(
+        Number.isFinite(parsedH) ? parsedH : 8,
+        Number.isFinite(parsedM) ? parsedM : 0,
+        0,
+        0
+      );
       checkInAtIso = d.toISOString();
     } else {
       checkInAtIso = now.toISOString();

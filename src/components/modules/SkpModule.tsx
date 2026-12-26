@@ -26,6 +26,7 @@ import {
   Store,
   Tag,
   Trash2,
+  Unlock,
   Upload,
   User,
   UserCheck,
@@ -55,21 +56,33 @@ import {
   getMediaLocally,
   saveMediaLocally,
 } from "../../lib/mediaStorageService";
+import { findUserSignatureDataUrl } from "../../lib/orgConfigService";
 import {
   approveAdditionalStore,
+  cancelRejectAdditionalStore,
+  cancelSalesmanSkpReport,
+  cancelSendSkpToTs,
+  cancelTsSignature,
+  claimSkpForTsReview,
   createSkpDocumentsBatch,
   deleteSkpDocument,
   fetchSkpDocuments,
   getSkpPeriodLifecycle,
+  isSkpHeldByActor,
+  isSkpSignedByActor,
+  releaseSkpTsReview,
   reportSkpExecution,
   requestAdditionalStore,
   requestSkpRevisionFromTs,
+  resubmitAdditionalStoreDraft,
   reviewAndSendToTs,
   signSkpAsTs,
   updateSkpClaim,
   updateSkpDocument,
   verifySkpExecutionAsFc,
+  withdrawAdditionalStoreToDraft,
 } from "../../lib/skpService";
+import { NumberInput, RupiahInput } from "../NumericInput";
 import { SearchableSelect } from "../SearchableSelect";
 import { TablePagination } from "../TablePagination";
 import type {
@@ -81,6 +94,13 @@ import type {
   SkuItem,
 } from "../../types";
 import { StatusBadge } from "../StatusBadge";
+
+const SIGNED_FOR_SALESMAN_STATUSES = new Set([
+  "Sudah TTD",
+  "Menunggu Verifikasi FC",
+  "Program Jalan",
+  "Program Tidak Jalan",
+]);
 
 const currency = new Intl.NumberFormat("id-ID", {
   style: "currency",
@@ -505,7 +525,12 @@ export function SkpModule({
   }, [masterSkus, skuSearch]);
 
   const roleScopedSkpList = useMemo(() => {
-    if (isFcOrAdmin || account.role === "KAM") return skpList;
+    if (isFcOrAdmin || account.role === "KAM") {
+      // Sembunyikan Draft Salesman dari FC/KAM sampai Salesman mengirim ulang (Master tetap bisa lihat)
+      return account.level === "master"
+        ? skpList
+        : skpList.filter((d) => d.status !== "Draft Salesman");
+    }
     const myName = account.name.toLowerCase();
     const myCode = (account.code || account.username || account.id).toLowerCase();
     const myArea = (account.area || "").trim().toLowerCase();
@@ -513,9 +538,17 @@ export function SkpModule({
     if (account.role === "Salesman") {
       return skpList.filter((d) => {
         if (d.status === "Draft FC" || d.status === "Revisi dari TS") return false;
-        return (
+        const isMine =
           d.salesman.toLowerCase() === myName ||
-          (d.salesmanCode && d.salesmanCode.toLowerCase() === myCode)
+          (d.salesmanCode && d.salesmanCode.toLowerCase() === myCode);
+        if (!isMine) return false;
+        // Untuk SKP biasa, Salesman HANYA boleh melihat setelah TS menandatangani (Sudah TTD ke atas).
+        // Untuk pengajuan tambah toko miliknya sendiri (termasuk Draft Salesman), tetap tampil di tab Pengajuan Tambah Toko.
+        if (SIGNED_FOR_SALESMAN_STATUSES.has(d.status)) return true;
+        return Boolean(
+          d.isAdditionalStore ||
+            d.status === "Pengajuan Toko Baru" ||
+            d.status === "Draft Salesman"
         );
       });
     }
@@ -524,6 +557,7 @@ export function SkpModule({
       return skpList.filter((d) => {
         if (
           d.status === "Draft FC" ||
+          d.status === "Draft Salesman" ||
           d.status === "Pengajuan Toko Baru" ||
           d.status === "Ditolak FC"
         ) {
@@ -536,14 +570,21 @@ export function SkpModule({
         );
       });
     }
-    // MD / MDPS: lihat SKP area kotanya
+    // MD / MDPS: hanya lihat SKP area kotanya yang sudah di-TTD TS
     return skpList.filter(
       (d) =>
-        d.status !== "Draft FC" &&
-        d.status !== "Revisi dari TS" &&
+        SIGNED_FOR_SALESMAN_STATUSES.has(d.status) &&
         (!myArea || (d.city || "").trim().toLowerCase() === myArea)
     );
   }, [skpList, isFcOrAdmin, account, accounts]);
+
+  // Untuk Daftar SKP & Dashboard Rekap Program: Salesman hanya melihat SKP yang SUDAH di-TTD oleh TS
+  const daftarSkpScopedList = useMemo(() => {
+    if (account.role === "Salesman") {
+      return roleScopedSkpList.filter((d) => SIGNED_FOR_SALESMAN_STATUSES.has(d.status));
+    }
+    return roleScopedSkpList;
+  }, [roleScopedSkpList, account.role]);
 
   const citiesList = useMemo(
     () => Array.from(new Set(roleScopedSkpList.map((s) => s.city).filter(Boolean))).sort(),
@@ -596,13 +637,23 @@ export function SkpModule({
   }, [roleScopedSkpList, cityFilter, picFilter, search]);
 
   const visibleList = useMemo(
-    () => baseFilteredList.filter((d) => matchesStatusFilter(d, listStatusFilter)),
-    [baseFilteredList, listStatusFilter, matchesStatusFilter]
+    () =>
+      baseFilteredList.filter(
+        (d) =>
+          (account.role !== "Salesman" || SIGNED_FOR_SALESMAN_STATUSES.has(d.status)) &&
+          matchesStatusFilter(d, listStatusFilter)
+      ),
+    [baseFilteredList, account.role, listStatusFilter, matchesStatusFilter]
   );
 
   const rekapFilteredList = useMemo(
-    () => baseFilteredList.filter((d) => matchesStatusFilter(d, rekapStatusFilter)),
-    [baseFilteredList, rekapStatusFilter, matchesStatusFilter]
+    () =>
+      baseFilteredList.filter(
+        (d) =>
+          (account.role !== "Salesman" || SIGNED_FOR_SALESMAN_STATUSES.has(d.status)) &&
+          matchesStatusFilter(d, rekapStatusFilter)
+      ),
+    [baseFilteredList, account.role, rekapStatusFilter, matchesStatusFilter]
   );
 
   // Reset halaman ke 1 setiap kali filter/search berubah
@@ -661,8 +712,6 @@ export function SkpModule({
         { value: "COMPLETED", label: "Program Sudah Selesai" },
         { value: "NEEDS_CLAIM", label: "Segera Klaim" },
         { value: "Program Tidak Jalan", label: "Program Tidak Jalan" },
-        { value: "Pengajuan Toko Baru", label: "Pengajuan Toko Baru" },
-        { value: "Ditolak FC", label: "Ditolak FC" },
         { value: "HAS_REVISION", label: "Ada Riwayat Revisi" },
       ];
     }
@@ -1291,7 +1340,9 @@ export function SkpModule({
     () =>
       baseFilteredList.filter(
         (s) =>
-          (s.isAdditionalStore || s.status === "Pengajuan Toko Baru") &&
+          (s.isAdditionalStore ||
+            s.status === "Pengajuan Toko Baru" ||
+            s.status === "Draft Salesman") &&
           matchesStatusFilter(s, addStatusFilter)
       ),
     [baseFilteredList, addStatusFilter, matchesStatusFilter]
@@ -1299,8 +1350,12 @@ export function SkpModule({
 
   const totalAdditionalCount = useMemo(
     () =>
-      roleScopedSkpList.filter((s) => s.isAdditionalStore || s.status === "Pengajuan Toko Baru")
-        .length,
+      roleScopedSkpList.filter(
+        (s) =>
+          s.isAdditionalStore ||
+          s.status === "Pengajuan Toko Baru" ||
+          s.status === "Draft Salesman"
+      ).length,
     [roleScopedSkpList]
   );
 
@@ -1411,7 +1466,7 @@ export function SkpModule({
               <button
                 className="btn-soft-action"
                 onClick={() => {
-                  downloadSkpExcelTemplate();
+                  downloadSkpExcelTemplate(salesmanOptions);
                   onToast("Template Excel Upload SKP berhasil didownload!");
                 }}
               >
@@ -1437,7 +1492,7 @@ export function SkpModule({
       <div className="skp-toolbar-row">
         <div className="role-tabs-segmented">
           <button className={tab === "list" ? "active" : ""} onClick={() => setTab("list")}>
-            Daftar SKP ({roleScopedSkpList.length})
+            Daftar SKP ({daftarSkpScopedList.length})
           </button>
           <button className={tab === "rekap" ? "active" : ""} onClick={() => setTab("rekap")}>
             Dashboard Rekap Program
@@ -1536,7 +1591,7 @@ export function SkpModule({
                   <th>Program & Budget</th>
                   <th>Periode & Sisa Hari</th>
                   <th>PIC Salesman</th>
-                  <th>TS</th>
+                  <th>TTD &amp; PIC TS</th>
                   <th>SKU</th>
                   <th>Status</th>
                   <th>Klaim</th>
@@ -1606,7 +1661,64 @@ export function SkpModule({
                       )}
                     </td>
                     <td>
-                      <div>{item.ts}</div>
+                      <div style={{ fontSize: 12, fontWeight: 600 }}>{item.ts}</div>
+                      {(() => {
+                        const isSigned =
+                          Boolean(item.tsSignedAt || item.tsSignature) ||
+                          item.status === "Sudah TTD" ||
+                          item.status === "Menunggu Verifikasi FC" ||
+                          item.status === "Program Jalan" ||
+                          item.status === "Program Tidak Jalan";
+                        if (isSigned) {
+                          const signer = item.tsSignedByName || item.tsReviewerName || item.ts;
+                          return (
+                            <div>
+                              <span className="skp-ts-status-pill signed">
+                                <Check size={10} /> Sudah TTD
+                              </span>
+                              <div className="muted-text" style={{ fontSize: 11, marginTop: 2 }}>
+                                oleh <strong>{signer}</strong>
+                                {item.tsSignedAt ? ` • ${formatIndoDate(item.tsSignedAt)}` : ""}
+                              </div>
+                            </div>
+                          );
+                        }
+                        if (item.status === "Revisi dari TS") {
+                          return (
+                            <div>
+                              <span className="skp-ts-status-pill revising">
+                                <RotateCcw size={10} /> Revisi: {item.tsReviewerName || "TS"}
+                              </span>
+                              <div className="muted-text" style={{ fontSize: 10.5, marginTop: 2 }}>
+                                Kirim ulang otomatis balik ke {item.tsReviewerName || "TS awal"}
+                              </div>
+                            </div>
+                          );
+                        }
+                        if (item.status === "Menunggu TTD TS") {
+                          if (item.tsReviewerName) {
+                            const mineKeep = isSkpHeldByActor(item, account);
+                            return (
+                              <div>
+                                <span className="skp-ts-status-pill reviewing">
+                                  <Lock size={10} /> Direview: {item.tsReviewerName}
+                                  {mineKeep ? " (Anda)" : ""}
+                                </span>
+                              </div>
+                            );
+                          }
+                          return (
+                            <span className="skp-ts-status-pill unclaimed">
+                              Belum Diambil TS
+                            </span>
+                          );
+                        }
+                        return (
+                          <small className="muted-text" style={{ display: "block", marginTop: 2 }}>
+                            Belum tahap TS
+                          </small>
+                        );
+                      })()}
                     </td>
                     <td>{item.selectedSkus.length} SKU</td>
                     <td>
@@ -1705,6 +1817,27 @@ export function SkpModule({
                           </>
                         )}
 
+                        {isFcOrAdmin && item.status === "Ditolak FC" && (
+                          <button
+                            type="button"
+                            className="btn-table-action amber"
+                            onClick={async () => {
+                              const ok = await appConfirm({
+                                tone: "warning",
+                                title: `Batalkan Penolakan Toko "${item.store}"?`,
+                                message: `Status Ditolak FC pada ${item.skpNumber} akan dibatalkan dan dikembalikan ke Pengajuan Toko Baru.`,
+                                confirmLabel: "Ya, Cancel Reject",
+                              });
+                              if (!ok) return;
+                              const next = await cancelRejectAdditionalStore(item.id, account);
+                              setSkpList(next);
+                              onToast(`Penolakan ${item.skpNumber} dibatalkan (kembali ke Pengajuan Toko Baru).`);
+                            }}
+                          >
+                            <RotateCcw size={12} /> Cancel Reject
+                          </button>
+                        )}
+
                         {isFcOrAdmin && (item.status === "Draft FC" || item.status === "Revisi dari TS") && (
                           <button
                             className="btn-table-action"
@@ -1714,38 +1847,155 @@ export function SkpModule({
                               setSkpList(next);
                               onToast(
                                 wasRev
-                                  ? `SKP ${item.skpNumber} hasil revisi dikirim ulang ke ${item.ts}!`
+                                  ? `SKP ${item.skpNumber} hasil revisi dikirim ulang langsung ke ${item.tsReviewerName || item.ts}!`
                                   : `SKP ${item.skpNumber} dikirim ke ${item.ts}!`
                               );
                             }}
                           >
                             <Send size={12} />{" "}
-                            {item.status === "Revisi dari TS" ? "Kirim Ulang ke TS" : "Kirim ke TS"}
+                            {item.status === "Revisi dari TS"
+                              ? item.tsReviewerName
+                                ? `Kirim Ulang -> ${item.tsReviewerName}`
+                                : "Kirim Ulang ke TS"
+                              : "Kirim ke TS"}
                           </button>
                         )}
 
-                        {isTs && item.status === "Menunggu TTD TS" && (
-                          <>
-                            <button
-                              className="btn-table-action"
-                              onClick={() => {
-                                setTsSignTarget(item);
-                                setTsSignatureText(`TTD_${account.name}`);
-                              }}
-                            >
-                              <PenTool size={12} /> TTD TS
-                            </button>
-                            <button
-                              className="btn-table-action danger"
-                              onClick={() => {
-                                setRevisionModalTarget({ doc: item, direction: "ts_to_fc" });
-                                setRevisionNoteInput("");
-                              }}
-                              title="Kembalikan SKP ke FC untuk diperbaiki sebelum TTD"
-                            >
-                              <RotateCcw size={12} /> Revisi ke FC
-                            </button>
-                          </>
+                        {isFcOrAdmin && item.status === "Menunggu TTD TS" && (
+                          <button
+                            type="button"
+                            className="btn-table-action amber"
+                            onClick={async () => {
+                              const ok = await appConfirm({
+                                tone: "warning",
+                                title: `Batalkan Kirim ke TS (${item.skpNumber})?`,
+                                message: `SKP toko "${item.store}" akan ditarik dari antrean TTD ${item.ts} dan dikembalikan ke Draft FC.`,
+                                confirmLabel: "Ya, Batal Kirim",
+                              });
+                              if (!ok) return;
+                              const next = await cancelSendSkpToTs(item.id, account);
+                              setSkpList(next);
+                              onToast(`Pengiriman SKP ${item.skpNumber} ke TS dibatalkan (kembali ke Draft FC).`);
+                            }}
+                            title="Batalkan pengiriman ke TS dan tarik kembali ke Draft FC"
+                          >
+                            <RotateCcw size={12} /> Batal Kirim TS
+                          </button>
+                        )}
+
+                        {isTs && item.status === "Menunggu TTD TS" && (() => {
+                          const hasKeeper = Boolean(item.tsReviewerName);
+                          const heldByMe = isSkpHeldByActor(item, account);
+                          const canAct = heldByMe || account.level === "master";
+
+                          if (!hasKeeper) {
+                            return (
+                              <button
+                                type="button"
+                                className="btn-table-action indigo"
+                                onClick={async () => {
+                                  const res = await claimSkpForTsReview(item.id, account);
+                                  if (!res.success) {
+                                    await appAlert({
+                                      tone: "warning",
+                                      title: "Sudah Diambil TS Lain",
+                                      message:
+                                        res.error || "SKP ini sudah diambil oleh TS lain.",
+                                    });
+                                    void loadData();
+                                    return;
+                                  }
+                                  if (res.list) setSkpList(res.list);
+                                  onToast(
+                                    `SKP ${item.skpNumber} berhasil di-keep atas nama ${account.name}. Silakan review, TTD, atau minta revisi!`
+                                  );
+                                }}
+                                title="Ambil & kunci SKP ini untuk direview agar tidak tabrakan dengan TS lain"
+                              >
+                                <UserCheck size={12} /> Ambil / Keep
+                              </button>
+                            );
+                          }
+
+                          if (!canAct) {
+                            return (
+                              <span
+                                className="skp-ts-lock-badge"
+                                title={`SKP ini sedang di-keep oleh ${item.tsReviewerName}. Tunggu dilepas atau selesai diproses.`}
+                              >
+                                <Lock size={11} /> Di-keep: {item.tsReviewerName}
+                              </span>
+                            );
+                          }
+
+                          return (
+                            <>
+                              <button
+                                className="btn-table-action"
+                                onClick={() => {
+                                  setTsSignTarget(item);
+                                  setTsSignatureText(`TTD_${account.name}`);
+                                }}
+                              >
+                                <PenTool size={12} /> TTD TS
+                              </button>
+                              <button
+                                className="btn-table-action danger"
+                                onClick={() => {
+                                  setRevisionModalTarget({ doc: item, direction: "ts_to_fc" });
+                                  setRevisionNoteInput("");
+                                }}
+                                title="Kembalikan SKP ke FC untuk diperbaiki (saat FC kirim ulang tetap masuk ke akun Anda)"
+                              >
+                                <RotateCcw size={12} /> Revisi ke FC
+                              </button>
+                              <button
+                                type="button"
+                                className="btn-table-action outline"
+                                onClick={async () => {
+                                  const ok = await appConfirm({
+                                    tone: "warning",
+                                    title: `Lepas Keep Review (${item.skpNumber})?`,
+                                    message: `Kunci review atas nama ${item.tsReviewerName} akan dilepas sehingga TS lain dapat mengambil SKP "${item.store}".`,
+                                    confirmLabel: "Ya, Lepas Keep",
+                                  });
+                                  if (!ok) return;
+                                  const res = await releaseSkpTsReview(item.id, account);
+                                  if (res.success && res.list) {
+                                    setSkpList(res.list);
+                                    onToast(`Keep review SKP ${item.skpNumber} dilepas.`);
+                                  }
+                                }}
+                                title="Lepas keep agar TS lain bisa mengambil review SKP ini"
+                              >
+                                <Unlock size={12} /> Lepas
+                              </button>
+                            </>
+                          );
+                        })()}
+
+                        {isTs &&
+                          item.status === "Sudah TTD" &&
+                          (isSkpSignedByActor(item, account) || account.level === "master") && (
+                          <button
+                            type="button"
+                            className="btn-table-action danger"
+                            onClick={async () => {
+                              const ok = await appConfirm({
+                                tone: "warning",
+                                title: `Batalkan TTD TS (${item.skpNumber})?`,
+                                message: `Tanda tangan TS pada SKP "${item.store}" akan dibatalkan. Status kembali ke Menunggu TTD TS (tetap di-keep oleh Anda) dan dokumen otomatis ditarik dari Daftar SKP Salesman.`,
+                                confirmLabel: "Ya, Batal TTD",
+                              });
+                              if (!ok) return;
+                              const next = await cancelTsSignature(item.id, account);
+                              setSkpList(next);
+                              onToast(`TTD TS pada SKP ${item.skpNumber} dibatalkan (kembali ke Menunggu TTD TS).`);
+                            }}
+                            title="Batalkan TTD TS dan tarik dokumen dari Salesman"
+                          >
+                            <RotateCcw size={12} /> Batal TTD
+                          </button>
                         )}
 
                         {isSalesman && item.status === "Sudah TTD" && (
@@ -1763,6 +2013,28 @@ export function SkpModule({
                               Tidak Jalan
                             </button>
                           </>
+                        )}
+
+                        {isSalesman && item.status === "Menunggu Verifikasi FC" && (
+                          <button
+                            type="button"
+                            className="btn-table-action amber"
+                            onClick={async () => {
+                              const ok = await appConfirm({
+                                tone: "warning",
+                                title: `Batalkan Kirim Laporan (${item.skpNumber})?`,
+                                message: `Laporan program untuk toko "${item.store}" akan ditarik dari antrean verifikasi FC dan dikembalikan ke status Sudah TTD agar Anda bisa lapor ulang.`,
+                                confirmLabel: "Ya, Batal Kirim",
+                              });
+                              if (!ok) return;
+                              const next = await cancelSalesmanSkpReport(item.id, account);
+                              setSkpList(next);
+                              onToast(`Pengiriman laporan SKP ${item.skpNumber} dibatalkan (kembali ke Sudah TTD).`);
+                            }}
+                            title="Tarik kembali laporan Jalan/Tidak Jalan sebelum diverifikasi FC"
+                          >
+                            <RotateCcw size={12} /> Batal Kirim
+                          </button>
                         )}
 
                         {isFcOrAdmin && item.status === "Menunggu Verifikasi FC" && (
@@ -2113,13 +2385,87 @@ export function SkpModule({
                                 Tolak
                               </button>
                             </>
-                          ) : (
+                          ) : isFcOrAdmin && item.status === "Ditolak FC" ? (
+                            <button
+                              type="button"
+                              className="btn-table-action amber"
+                              onClick={async () => {
+                                const ok = await appConfirm({
+                                  tone: "warning",
+                                  title: `Batalkan Penolakan Toko "${item.store}"?`,
+                                  message: `Status Ditolak FC pada ${item.skpNumber} akan dibatalkan dan dikembalikan ke Pengajuan Toko Baru.`,
+                                  confirmLabel: "Ya, Cancel Reject",
+                                });
+                                if (!ok) return;
+                                const next = await cancelRejectAdditionalStore(item.id, account);
+                                setSkpList(next);
+                                onToast(`Penolakan ${item.skpNumber} dibatalkan (kembali ke Pengajuan Toko Baru).`);
+                              }}
+                            >
+                              <RotateCcw size={12} /> Cancel Reject
+                            </button>
+                          ) : account.role !== "Salesman" || SIGNED_FOR_SALESMAN_STATUSES.has(item.status) ? (
                             <button
                               className="btn-table-action outline"
                               onClick={() => downloadSkpPdf(item)}
                             >
                               <Download size={12} /> PDF
                             </button>
+                          ) : item.status === "Draft Salesman" ? (
+                            <>
+                              <button
+                                type="button"
+                                className="btn-table-action green"
+                                onClick={async () => {
+                                  const next = await resubmitAdditionalStoreDraft(item.id, account);
+                                  setSkpList(next);
+                                  onToast(`Pengajuan toko "${item.store}" dikirim ulang ke FC!`);
+                                }}
+                                title="Kirim ulang pengajuan toko baru ke FC"
+                              >
+                                <Send size={12} /> Kirim Lagi
+                              </button>
+                              <button
+                                type="button"
+                                className="btn-table-action outline"
+                                onClick={() => openEditSkpModal(item)}
+                                title="Edit draft pengajuan toko baru"
+                              >
+                                <Edit2 size={12} /> Edit
+                              </button>
+                              <button
+                                type="button"
+                                className="btn-table-action danger"
+                                onClick={() => void handleDeleteSkp(item)}
+                                title="Hapus draft pengajuan toko baru"
+                              >
+                                <Trash2 size={12} /> Hapus
+                              </button>
+                            </>
+                          ) : item.status === "Pengajuan Toko Baru" ? (
+                            <button
+                              type="button"
+                              className="btn-table-action amber"
+                              onClick={async () => {
+                                const ok = await appConfirm({
+                                  tone: "warning",
+                                  title: `Batalkan Kirim Toko "${item.store}"?`,
+                                  message: `Pengajuan tambah toko "${item.store}" (${item.city}) akan ditarik ke Draft Salesman agar Anda bisa Edit, Hapus, atau Kirim Lagi nanti.`,
+                                  confirmLabel: "Ya, Tarik ke Draft",
+                                });
+                                if (!ok) return;
+                                const next = await withdrawAdditionalStoreToDraft(item.id, account);
+                                setSkpList(next);
+                                onToast(`Pengajuan toko "${item.store}" ditarik ke Draft Salesman.`);
+                              }}
+                              title="Tarik pengajuan tambah toko ke Draft sebelum direview FC"
+                            >
+                              <RotateCcw size={12} /> Batal Kirim
+                            </button>
+                          ) : (
+                            <span className="muted-text" style={{ fontSize: 11 }}>
+                              Menunggu TTD TS
+                            </span>
                           )}
                         </div>
                       </td>
@@ -2177,7 +2523,7 @@ export function SkpModule({
                         type="button"
                         className="btn-sku-quick-add"
                         onClick={() => {
-                          downloadSkpExcelTemplate();
+                          downloadSkpExcelTemplate(salesmanOptions);
                           onToast("Template Excel Upload SKP berhasil didownload!");
                         }}
                       >
@@ -2267,14 +2613,12 @@ export function SkpModule({
                           className="readonly-input"
                         />
                       ) : (
-                        <input
-                          type="number"
+                        <NumberInput
                           min={1}
                           max={365}
+                          suffix="hari"
                           value={claimDeadlineDays}
-                          onChange={(e) =>
-                            setClaimDeadlineDays(Math.max(1, Number(e.target.value) || 1))
-                          }
+                          onChange={setClaimDeadlineDays}
                         />
                       )}
                     </div>
@@ -2389,10 +2733,11 @@ export function SkpModule({
                     </div>
                     <div className="input-group">
                       <label>Nominal Budget (Rp):</label>
-                      <input
-                        type="number"
+                      <RupiahInput
                         value={budgetAmount}
-                        onChange={(e) => setBudgetAmount(Number(e.target.value))}
+                        onChange={setBudgetAmount}
+                        min={0}
+                        placeholder="Contoh: 10.000.000"
                         required
                       />
                     </div>
@@ -2447,14 +2792,12 @@ export function SkpModule({
                           className="readonly-input"
                         />
                       ) : (
-                        <input
-                          type="number"
+                        <NumberInput
                           min={1}
                           max={365}
+                          suffix="hari"
                           value={claimDeadlineDays}
-                          onChange={(e) =>
-                            setClaimDeadlineDays(Math.max(1, Number(e.target.value) || 1))
-                          }
+                          onChange={setClaimDeadlineDays}
                           required
                         />
                       )}
@@ -3246,16 +3589,19 @@ export function SkpModule({
                   >
                     Tutup
                   </button>
-                  <button
-                    type="button"
-                    className="btn-primary-action"
-                    onClick={() => {
-                      downloadSkpPdf(detailTarget);
-                      onToast(`PDF ${detailTarget.skpNumber} didownload!`);
-                    }}
-                  >
-                    <Download size={14} /> Download SKP PDF
-                  </button>
+                  {(account.role !== "Salesman" ||
+                    SIGNED_FOR_SALESMAN_STATUSES.has(detailTarget.status)) && (
+                    <button
+                      type="button"
+                      className="btn-primary-action"
+                      onClick={() => {
+                        downloadSkpPdf(detailTarget);
+                        onToast(`PDF ${detailTarget.skpNumber} didownload!`);
+                      }}
+                    >
+                      <Download size={14} /> Download SKP PDF
+                    </button>
+                  )}
                 </div>
               </div>
             </div>
@@ -3275,9 +3621,42 @@ export function SkpModule({
             </div>
             <p className="muted-text">
               Menandatangani SKP <strong>{tsSignTarget.skpNumber}</strong> untuk toko{" "}
-              <strong>{tsSignTarget.store}</strong>. Setelah ditandatangani, SKP otomatis terkirim
-              ke akun Salesman ({tsSignTarget.salesman}).
+              <strong>{tsSignTarget.store}</strong> atas nama <strong>{account.name}</strong>.
+              Setelah ditandatangani, SKP otomatis terkirim ke akun Salesman (
+              {tsSignTarget.salesman}).
             </p>
+            {(() => {
+              const mySigUrl = findUserSignatureDataUrl({
+                userCode: account.code || account.username || account.id,
+                name: account.name,
+              });
+              return mySigUrl ? (
+                <div style={{ marginBottom: 12 }}>
+                  <small className="muted-text" style={{ display: "block", marginBottom: 5 }}>
+                    Preview Gambar TTD Anda (otomatis terpasang di PDF SKP):
+                  </small>
+                  <div className="org-sig-canvas-box" style={{ height: 74 }}>
+                    <img src={mySigUrl} alt={`TTD ${account.name}`} />
+                  </div>
+                </div>
+              ) : (
+                <div
+                  style={{
+                    padding: "8px 11px",
+                    borderRadius: 9,
+                    background: "#fffbeb",
+                    border: "1px solid #fcd34d",
+                    color: "#92400e",
+                    fontSize: 11.5,
+                    marginBottom: 12,
+                  }}
+                >
+                  Anda belum mengupload gambar TTD. Anda bisa upload gambar TTD kapan saja di menu{" "}
+                  <strong>Edit Data Diri Saya</strong> agar tanda tangan asli tampil di PDF SKP
+                  (saat ini memakai teks digital di bawah).
+                </div>
+              );
+            })()}
             <div className="input-group">
               <label>Nama / Kode Tanda Tangan TS:</label>
               <input
@@ -3586,11 +3965,12 @@ export function SkpModule({
               </div>
               <div className="input-group">
                 <label>Nominal Klaim (Opsional - boleh kosong):</label>
-                <input
-                  type="number"
+                <RupiahInput
+                  allowEmpty
                   placeholder="Kosongkan jika belum ada nominal final"
-                  value={claimAmount}
-                  onChange={(e) => setClaimAmount(e.target.value)}
+                  value={claimAmount ? Number(claimAmount) : null}
+                  onChange={() => undefined}
+                  onChangeNullable={(val) => setClaimAmount(val !== null ? String(val) : "")}
                 />
               </div>
               <div className="modal-foot">

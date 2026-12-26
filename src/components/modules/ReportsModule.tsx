@@ -10,7 +10,6 @@ import {
   FolderTree,
   MapPin,
   Receipt,
-  Sparkles,
   User,
   X,
 } from "lucide-react";
@@ -1913,7 +1912,7 @@ export function ReportsModule({
             {selectedDayDetail.holiday && (
               <div className="rcd-section-card holiday">
                 <div className="rcd-section-title">
-                  <Sparkles size={14} /> Hari Libur Resmi
+                  <Calendar size={14} /> Hari Libur Resmi
                 </div>
                 <p style={{ margin: 0, fontSize: 13 }}>
                   <strong>{selectedDayDetail.holiday.name}</strong> ({selectedDayDetail.holiday.scope}

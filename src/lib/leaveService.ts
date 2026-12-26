@@ -115,7 +115,7 @@ export function getUserSkdDatesMap(
 
   requests.forEach((r) => {
     if (r.type !== "sick") return;
-    if (r.status === "Rejected" || r.status === "Cancelled") return;
+    if (r.status === "Rejected" || r.status === "Cancelled" || r.status === "Draft") return;
     const matchUser =
       (codeLower && r.userCode && r.userCode.trim().toLowerCase() === codeLower) ||
       (nameLower && r.employee.trim().toLowerCase() === nameLower);
@@ -145,7 +145,7 @@ export function getUserActiveAnnualLeaveDatesMap(
 
   requests.forEach((r) => {
     if (r.type !== "annual_leave") return;
-    if (r.status === "Rejected" || r.status === "Cancelled") return;
+    if (r.status === "Rejected" || r.status === "Cancelled" || r.status === "Draft") return;
     const matchUser =
       (codeLower && r.userCode && r.userCode.trim().toLowerCase() === codeLower) ||
       (nameLower && r.employee.trim().toLowerCase() === nameLower);
@@ -188,12 +188,13 @@ export function getUserActiveLeaveBlockingAttendance(
     return (rCode && codeCandidates.includes(rCode)) || (nameLower && rName === nameLower);
   };
 
-  // 1. Cek SKD aktif (baik FC Review maupun Approved/Final Approved, selama bukan Rejected/Cancelled)
+  // 1. Cek SKD aktif (baik FC Review maupun Approved/Final Approved, selama bukan Rejected/Cancelled/Draft)
   const skdMatch = requests.find(
     (r) =>
       r.type === "sick" &&
       r.status !== "Rejected" &&
       r.status !== "Cancelled" &&
+      r.status !== "Draft" &&
       isSame(r) &&
       enumerateDateRange(r.startDate, r.endDate).includes(clean)
   );
@@ -213,6 +214,7 @@ export function getUserActiveLeaveBlockingAttendance(
         r.type === "annual_leave" &&
         r.status !== "Rejected" &&
         r.status !== "Cancelled" &&
+        r.status !== "Draft" &&
         isSame(r) &&
         enumerateDateRange(r.startDate, r.endDate).includes(clean)
     );
@@ -491,6 +493,8 @@ export async function fetchLeaveRequests(): Promise<LeaveRequest[]> {
 
 function mapDbStatus(dbStatus: string): RequestStatus {
   switch (dbStatus) {
+    case "draft":
+      return "Draft";
     case "fc_review":
       return "FC Review";
     case "fc_approved":
@@ -510,6 +514,8 @@ function mapDbStatus(dbStatus: string): RequestStatus {
 
 function toDbStatus(status: RequestStatus): string {
   switch (status) {
+    case "Draft":
+      return "draft";
     case "FC Review":
       return "fc_review";
     case "Approved":
@@ -949,11 +955,14 @@ export async function createLeaveRequest(
   }
 
   // Tentukan status awal sesuai role & jenis pengajuan:
-  // - Cuti Tahunan FC: input TTD FC -> langsung Menunggu HO TTD (skip approval FC)
+  // - Cuti Tahunan FC: input TTD FC -> langsung Menunggu HO TTD (skip approval FC -> tinggal upload hasil HO)
+  // - SKD / Tukar Off / Adjustment / Pembatalan oleh FC sendiri: langsung Approved (tanpa approval FC)
   // - Cuti Tahunan Salesman: langsung Menunggu HO TTD (bypass FC)
-  // - Cuti Tahunan MD/MDPS & semua SKD/Tukar Off/Adjustment/Pembatalan: FC Review
+  // - Pengajuan MD/MDPS & selain cuti Salesman: FC Review
   let initialStatus: RequestStatus = "FC Review";
-  if (payload.type === "annual_leave" && (role === "FC" || role === "Salesman")) {
+  if (role === "FC") {
+    initialStatus = payload.type === "annual_leave" ? "Menunggu HO TTD" : "Approved";
+  } else if (payload.type === "annual_leave" && role === "Salesman") {
     initialStatus = "Menunggu HO TTD";
   }
 
@@ -1005,7 +1014,37 @@ export async function createLeaveRequest(
         : undefined,
   };
 
-  const next = [newReq, ...current];
+  let next = [newReq, ...current];
+  const autoCancelledAnnualIds: string[] = [];
+
+  // Jika Pembatalan Cuti oleh FC langsung Approved, tandai cuti tahunan target sebagai Cancelled
+  if (initialStatus === "Approved" && newReq.type === "cancellation") {
+    const cancelSet = new Set(enumerateDateRange(newReq.startDate, newReq.endDate));
+    const targetNameLower = newReq.employee.toLowerCase();
+    const targetCodeLower = (newReq.userCode || "").toLowerCase();
+
+    next = next.map((item) => {
+      if (item.type !== "annual_leave") return item;
+      if (item.status === "Cancelled" || item.status === "Rejected") return item;
+      const sameUser =
+        (targetCodeLower && item.userCode && item.userCode.toLowerCase() === targetCodeLower) ||
+        item.employee.toLowerCase() === targetNameLower;
+      if (!sameUser) return item;
+      const leaveDates = enumerateDateRange(item.startDate, item.endDate);
+      const allDatesCancelled = leaveDates.length > 0 && leaveDates.every((d) => cancelSet.has(d));
+      if (allDatesCancelled) {
+        autoCancelledAnnualIds.push(item.id);
+        return {
+          ...item,
+          status: "Cancelled" as RequestStatus,
+          balanceDeducted: false,
+          updatedAt: "Dibatalkan",
+        };
+      }
+      return item;
+    });
+  }
+
   try {
     const lite = next.map(({ hoSignedFileDataUrl: _a, evidenceDataUrl: _b, ...rest }) => rest);
     localStorage.setItem(LEAVE_STORAGE_KEY, JSON.stringify(lite));
@@ -1042,6 +1081,26 @@ export async function createLeaveRequest(
     if (insertErr) {
       console.warn("Supabase leave insert error:", insertErr.message);
     }
+
+    for (const annId of autoCancelledAnnualIds) {
+      await supabase
+        .from("leave_requests")
+        .update({
+          status: "cancelled",
+          status_label: "Cancelled",
+          leave_balance_deducted: false,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("request_number", annId);
+    }
+  }
+
+  // Jika Adjustment oleh FC langsung Approved, otomatis terapkan ke catatan absensi
+  if (initialStatus === "Approved" && newReq.type === "adjustment") {
+    await applyApprovedAdjustmentToAttendance(newReq, account.name);
+  }
+  if (initialStatus === "Approved" && (newReq.type === "cancellation" || newReq.type === "off_swap" || newReq.type === "sick")) {
+    window.dispatchEvent(new CustomEvent("fieldforce:attendance-updated"));
   }
 
   pushNotification({
@@ -1213,7 +1272,14 @@ async function applyApprovedAdjustmentToAttendance(req: LeaveRequest, approverNa
 
 export async function updateLeaveStatus(
   id: string,
-  action: "fc_approve" | "fc_reject" | "upload_ho_signed",
+  action:
+    | "fc_approve"
+    | "fc_reject"
+    | "cancel_reject"
+    | "upload_ho_signed"
+    | "cancel"
+    | "withdraw_to_draft"
+    | "resubmit_draft",
   actor: DemoAccount,
   extra?: {
     rejectionReason?: string;
@@ -1242,6 +1308,24 @@ export async function updateLeaveStatus(
       }
     } else if (action === "fc_reject") {
       nextStatus = "Rejected";
+      balanceDeducted = false;
+    } else if (action === "cancel_reject") {
+      nextStatus = "FC Review";
+      balanceDeducted = false;
+    } else if (action === "cancel") {
+      nextStatus = "Cancelled";
+      balanceDeducted = false;
+    } else if (action === "withdraw_to_draft") {
+      nextStatus = "Draft";
+      balanceDeducted = false;
+    } else if (action === "resubmit_draft") {
+      if (item.role === "FC") {
+        nextStatus = item.type === "annual_leave" ? "Menunggu HO TTD" : "Approved";
+      } else if (item.type === "annual_leave" && item.role === "Salesman") {
+        nextStatus = "Menunggu HO TTD";
+      } else {
+        nextStatus = "FC Review";
+      }
     } else if (action === "upload_ho_signed") {
       nextStatus = "Final Approved";
       hoSignatureUploaded = true;
@@ -1258,7 +1342,10 @@ export async function updateLeaveStatus(
       hoSignedFileKey: extra?.hoSignedFileDataUrl || extra?.hoSignedFileKey || item.hoSignedFileKey,
       hoSignedFileName: extra?.hoSignedFileName || item.hoSignedFileName,
       hoSignedFileDataUrl: extra?.hoSignedFileDataUrl || item.hoSignedFileDataUrl,
-      rejectionReason: extra?.rejectionReason || item.rejectionReason,
+      rejectionReason:
+        action === "cancel_reject"
+          ? undefined
+          : extra?.rejectionReason || item.rejectionReason,
       balanceDeducted,
       updatedAt: "Baru saja",
     };
@@ -1344,13 +1431,21 @@ export async function updateLeaveStatus(
   }
 
   if (updatedTarget) {
-    // Jika Adjustment Absensi disetujui FC, otomatis catat kehadiran ke attendance_records
-    if (action === "fc_approve" && updatedTarget.type === "adjustment") {
+    // Jika Adjustment Absensi disetujui FC (atau FC resubmit draft adjustment), otomatis catat kehadiran ke attendance_records
+    if (
+      (action === "fc_approve" || (action === "resubmit_draft" && updatedTarget.status === "Approved")) &&
+      updatedTarget.type === "adjustment"
+    ) {
       await applyApprovedAdjustmentToAttendance(updatedTarget, actor.name);
     }
 
-    // Jika Pembatalan Cuti disetujui FC, trigger refresh absensi agar kode C di rekap langsung hilang
-    if (action === "fc_approve" && updatedTarget.type === "cancellation") {
+    // Trigger refresh absensi jika batal kirim / cancel / pembatalan
+    if (
+      (action === "fc_approve" && updatedTarget.type === "cancellation") ||
+      action === "cancel" ||
+      action === "withdraw_to_draft" ||
+      action === "resubmit_draft"
+    ) {
       window.dispatchEvent(new CustomEvent("fieldforce:attendance-updated"));
     }
 

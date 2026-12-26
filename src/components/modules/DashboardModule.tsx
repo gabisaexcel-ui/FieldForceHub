@@ -17,7 +17,7 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react";
 import { scopeLabel } from "../../lib/access";
 import {
   compareAttendanceDesc,
@@ -53,6 +53,10 @@ import type {
 } from "../../types";
 import { StatusBadge } from "../StatusBadge";
 import { SearchableSelect } from "../SearchableSelect";
+
+const ManpowerMapDashboard = lazy(() =>
+  import("../ManpowerMapDashboard").then((m) => ({ default: m.ManpowerMapDashboard }))
+);
 
 type PeriodMode = "date" | "range" | "month" | "year";
 type DrilldownKind = "attendance" | "annual_leave" | "sick" | "off_swap" | "adjustment";
@@ -466,6 +470,37 @@ export function DashboardModule({
     });
   }, [leaves, activeStart, activeEnd, canViewAllManpower, account, filteredManpower, isSamePerson]);
 
+  // Filter pelanggaran sesuai periode aktif & manpower terfilter untuk Interactive Map Dashboard FC
+  const filteredViolations = useMemo(() => {
+    return violations.filter((v) => {
+      const vDate = (v.date || "").slice(0, 10);
+      const inPeriod = !vDate || (vDate >= activeStart && vDate <= activeEnd);
+      if (!inPeriod) return false;
+      if (!canViewAllManpower) {
+        return isSamePerson(account, { userCode: v.userCode, name: v.employee });
+      }
+      return (
+        filteredManpower.some((m) =>
+          isSamePerson(m, { userCode: v.userCode, name: v.employee })
+        ) ||
+        (areaFilter === "ALL" &&
+          positionFilter === "ALL" &&
+          genderFilter === "ALL")
+      );
+    });
+  }, [
+    violations,
+    activeStart,
+    activeEnd,
+    canViewAllManpower,
+    account,
+    filteredManpower,
+    areaFilter,
+    positionFilter,
+    genderFilter,
+    isSamePerson,
+  ]);
+
   // Manpower wajib absensi lapangan (default: FC, MD, MDPS, Salesman; kecuali jika filter posisi khusus TS/KAM)
   const attendanceTargetManpower = useMemo(() => {
     if (!canViewAllManpower) return [account];
@@ -648,68 +683,56 @@ export function DashboardModule({
   }, [filteredLeaves, leaves, activeStart, activeEnd, holidays, weeklyOffMap]);
 
   // Breakdown statistik per masing-masing manpower (khusus FC / Admin)
-  const perManpowerSummary = useMemo(() => {
+  const allManpowerSummary = useMemo(() => {
     if (!canViewAllManpower) return [];
-    const q = manpowerSearch.trim().toLowerCase();
-    return filteredManpower
-      .filter((m) => {
-        if (!q) return true;
-        return (
-          m.name.toLowerCase().includes(q) ||
-          m.role.toLowerCase().includes(q) ||
-          (m.area || "").toLowerCase().includes(q) ||
-          (m.gender || "").toLowerCase().includes(q)
-        );
-      })
-      .map((m) => {
-        const personAtt = filteredAttendance.filter((a) =>
-          isSamePerson(m, { userCode: a.userCode, name: a.name })
-        );
-        const distinctDays = new Set(personAtt.map((a) => a.workDate).filter(Boolean)).size;
-        const personLeaves = filteredLeaves.filter((l) =>
-          isSamePerson(m, { userCode: l.userCode, name: l.employee })
-        );
-        let great = 0;
-        let safe = 0;
-        let alert = 0;
-        let warning = 0;
-        personAtt.forEach((a) => {
-          const k = getAttendanceStatusKey(a);
-          if (k === "great") great += 1;
-          else if (k === "safe") safe += 1;
-          else if (k === "alert") alert += 1;
-          else warning += 1;
-        });
-
-        const cutiDays = personLeaves
-          .filter((l) => l.type === "annual_leave")
-          .reduce((s, l) => s + countEffectiveOverlapDays(l, activeStart, activeEnd, leaves, holidays, weeklyOffMap), 0);
-        const skdDays = personLeaves
-          .filter((l) => l.type === "sick")
-          .reduce((s, l) => s + countEffectiveOverlapDays(l, activeStart, activeEnd, leaves, holidays, weeklyOffMap), 0);
-        const swapCount = personLeaves.filter((l) => l.type === "off_swap").length;
-        const adjDays = personLeaves
-          .filter((l) => l.type === "adjustment")
-          .reduce((s, l) => s + countEffectiveOverlapDays(l, activeStart, activeEnd, leaves, holidays, weeklyOffMap), 0);
-
-        return {
-          person: m,
-          checkins: personAtt.length,
-          hadirDays: distinctDays,
-          great,
-          safe,
-          alert,
-          warning,
-          cutiDays,
-          skdDays,
-          swapCount,
-          adjDays,
-        };
+    return filteredManpower.map((m) => {
+      const personAtt = filteredAttendance.filter((a) =>
+        isSamePerson(m, { userCode: a.userCode, name: a.name })
+      );
+      const distinctDays = new Set(personAtt.map((a) => a.workDate).filter(Boolean)).size;
+      const personLeaves = filteredLeaves.filter((l) =>
+        isSamePerson(m, { userCode: l.userCode, name: l.employee })
+      );
+      let great = 0;
+      let safe = 0;
+      let alert = 0;
+      let warning = 0;
+      personAtt.forEach((a) => {
+        const k = getAttendanceStatusKey(a);
+        if (k === "great") great += 1;
+        else if (k === "safe") safe += 1;
+        else if (k === "alert") alert += 1;
+        else warning += 1;
       });
+
+      const cutiDays = personLeaves
+        .filter((l) => l.type === "annual_leave")
+        .reduce((s, l) => s + countEffectiveOverlapDays(l, activeStart, activeEnd, leaves, holidays, weeklyOffMap), 0);
+      const skdDays = personLeaves
+        .filter((l) => l.type === "sick")
+        .reduce((s, l) => s + countEffectiveOverlapDays(l, activeStart, activeEnd, leaves, holidays, weeklyOffMap), 0);
+      const swapCount = personLeaves.filter((l) => l.type === "off_swap").length;
+      const adjDays = personLeaves
+        .filter((l) => l.type === "adjustment")
+        .reduce((s, l) => s + countEffectiveOverlapDays(l, activeStart, activeEnd, leaves, holidays, weeklyOffMap), 0);
+
+      return {
+        person: m,
+        checkins: personAtt.length,
+        hadirDays: distinctDays,
+        great,
+        safe,
+        alert,
+        warning,
+        cutiDays,
+        skdDays,
+        swapCount,
+        adjDays,
+      };
+    });
   }, [
     canViewAllManpower,
     filteredManpower,
-    manpowerSearch,
     filteredAttendance,
     filteredLeaves,
     leaves,
@@ -719,6 +742,19 @@ export function DashboardModule({
     holidays,
     weeklyOffMap,
   ]);
+
+  const perManpowerSummary = useMemo(() => {
+    const q = manpowerSearch.trim().toLowerCase();
+    if (!q) return allManpowerSummary;
+    return allManpowerSummary.filter(({ person: m }) => {
+      return (
+        m.name.toLowerCase().includes(q) ||
+        m.role.toLowerCase().includes(q) ||
+        (m.area || "").toLowerCase().includes(q) ||
+        (m.gender || "").toLowerCase().includes(q)
+      );
+    });
+  }, [allManpowerSummary, manpowerSearch]);
 
   useEffect(() => {
     setManpowerPage(1);
@@ -1297,6 +1333,27 @@ export function DashboardModule({
           </span>
         </article>
       </section>
+
+      {/* INTERACTIVE MAP DASHBOARD — SEBARAN AREA MANPOWER (KHUSUS FC & ADMINISTRATOR) */}
+      {canViewAllManpower && (
+        <Suspense
+          fallback={
+            <article className="panel mp-map-card" style={{ padding: 28, textAlign: "center" }}>
+              <div className="module-lazy-fallback">
+                <div className="module-lazy-spinner" />
+                <span>Memuat peta interaktif sebaran manpower...</span>
+              </div>
+            </article>
+          }
+        >
+          <ManpowerMapDashboard
+            rows={allManpowerSummary}
+            violations={filteredViolations}
+            periodDisplayLabel={periodDisplayLabel}
+            onOpenPersonDetail={(person) => openPersonDetail(person, "all_att")}
+          />
+        </Suspense>
+      )}
 
       {/* VISUALISASI DISTRIBUSI STATUS KEHADIRAN & IZIN (INTERAKTIF - KLIK BAR UNTUK LIHAT NAMA-NAMANYA) */}
       <section className="dashboard-bottom-dual-grid">

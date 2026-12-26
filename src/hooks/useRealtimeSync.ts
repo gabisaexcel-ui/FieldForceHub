@@ -27,6 +27,7 @@ export function useRealtimeSync(account: DemoAccount, onChange: () => void) {
 
   useEffect(() => {
     let debounceTimer: number | null = null;
+    let lastFocusSyncAt = Date.now();
     const triggerSync = () => {
       if (debounceTimer !== null) {
         window.clearTimeout(debounceTimer);
@@ -34,7 +35,15 @@ export function useRealtimeSync(account: DemoAccount, onChange: () => void) {
       debounceTimer = window.setTimeout(() => {
         debounceTimer = null;
         onChangeRef.current();
-      }, 180);
+      }, 220);
+    };
+
+    const triggerFocusSync = () => {
+      const now = Date.now();
+      // Cegah storm refetch saat pindah aplikasi / tap bar browser di HP (cooldown 12 detik)
+      if (now - lastFocusSyncAt < 12000) return;
+      lastFocusSyncAt = now;
+      triggerSync();
     };
 
     // 1. Sinkronisasi otomatis lintas tab di browser yang sama (storage event)
@@ -45,13 +54,13 @@ export function useRealtimeSync(account: DemoAccount, onChange: () => void) {
     };
     window.addEventListener("storage", handleStorage);
 
-    // 2. Sinkronisasi otomatis saat kembali ke tab / fokus jendela (tanpa perlu refresh)
+    // 2. Sinkronisasi otomatis saat kembali ke tab / fokus jendela (dengan cooldown agar tidak lag)
     const handleVisibility = () => {
       if (document.visibilityState === "visible") {
-        triggerSync();
+        triggerFocusSync();
       }
     };
-    const handleFocus = () => triggerSync();
+    const handleFocus = () => triggerFocusSync();
     document.addEventListener("visibilitychange", handleVisibility);
     window.addEventListener("focus", handleFocus);
 

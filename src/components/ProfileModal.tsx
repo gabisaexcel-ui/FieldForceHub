@@ -1,4 +1,4 @@
-import { appAlert } from "./AppDialog";
+import { appAlert, appConfirm } from "./AppDialog";
 import {
   ExternalLink,
   Eye,
@@ -6,14 +6,23 @@ import {
   KeyRound,
   Lock,
   MapPin,
+  PenTool,
   Phone,
   Save,
+  Trash2,
+  Upload,
   User,
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { roleBadgeLabel } from "../lib/access";
 import { getAreaOptions } from "../lib/masterDataService";
+import {
+  deleteUserSignature,
+  fetchUserSignatures,
+  uploadAndSaveUserSignature,
+  type UserSignatureRecord,
+} from "../lib/orgConfigService";
 import { saveProfileData } from "../lib/profileService";
 import type { DemoAccount } from "../types";
 import { SearchableSelect } from "./SearchableSelect";
@@ -49,6 +58,10 @@ export function ProfileModal({
   const [newPassword, setNewPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
 
+  // State Tanda Tangan Digital (TTD) Pribadi
+  const [mySig, setMySig] = useState<UserSignatureRecord | null>(null);
+  const [uploadingMySig, setUploadingMySig] = useState(false);
+
   const [saving, setSaving] = useState(false);
 
   const areaOptions = useMemo(
@@ -56,7 +69,7 @@ export function ProfileModal({
     [area, account.area]
   );
 
-  // Sinkronkan data form setiap kali akun berubah atau modal dibuka
+  // Sinkronkan data form & gambar TTD pribadi setiap kali akun berubah atau modal dibuka
   useEffect(() => {
     if (open) {
       setName(account.name || "");
@@ -69,8 +82,55 @@ export function ProfileModal({
       setUsername(account.username || account.code || "");
       setNewPassword("");
       setShowPassword(false);
+
+      const myCode = (account.code || account.username || account.id || "").trim().toLowerCase();
+      const myName = (account.name || "").trim().toLowerCase();
+      void fetchUserSignatures().then((list) => {
+        const found =
+          list.find(
+            (s) =>
+              (myCode && s.userCode.trim().toLowerCase() === myCode) ||
+              (myName && s.userName.trim().toLowerCase() === myName)
+          ) || null;
+        setMySig(found);
+      });
     }
   }, [account, open]);
+
+  const handleMySigPick = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingMySig(true);
+    try {
+      const myCode = account.code || account.username || account.id;
+      const list = await uploadAndSaveUserSignature(
+        {
+          userCode: myCode,
+          userName: account.name,
+          userRole: account.role,
+        },
+        file,
+        account.name
+      );
+      const found =
+        list.find(
+          (s) =>
+            s.userCode.trim().toLowerCase() === myCode.trim().toLowerCase() ||
+            s.userName.trim().toLowerCase() === account.name.trim().toLowerCase()
+        ) || null;
+      setMySig(found);
+      onToast("Gambar TTD Anda berhasil disimpan & otomatis tampil di surat PDF!");
+    } catch (err: any) {
+      await appAlert({
+        tone: "danger",
+        title: "Gagal Upload TTD",
+        message: err?.message || "Gagal memproses gambar tanda tangan.",
+      });
+    } finally {
+      setUploadingMySig(false);
+      e.target.value = "";
+    }
+  };
 
   if (!open) return null;
 
@@ -309,6 +369,94 @@ export function ProfileModal({
             <small className="muted-text">
               Masukkan link Google Maps atau koordinat GPS untuk verifikasi titik presensi & operasional.
             </small>
+          </div>
+
+          {/* Bagian Tanda Tangan Digital (TTD) Pribadi */}
+          <div
+            style={{
+              background: "#f8fafc",
+              border: "1px solid #dbeafe",
+              borderRadius: "10px",
+              padding: "14px 16px",
+              marginBottom: "14px",
+            }}
+          >
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: "8px",
+                marginBottom: "8px",
+                flexWrap: "wrap",
+              }}
+            >
+              <div
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "7px",
+                  color: "#1e293b",
+                  fontWeight: 700,
+                  fontSize: "13px",
+                }}
+              >
+                <PenTool size={15} color="#1d4ed8" />
+                <span>Tanda Tangan Digital Saya (TTD)</span>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                <label
+                  className="btn-table-action outline"
+                  style={{ cursor: uploadingMySig ? "wait" : "pointer", margin: 0 }}
+                >
+                  <Upload size={12} />{" "}
+                  {uploadingMySig
+                    ? "Mengupload..."
+                    : mySig?.signatureDataUrl
+                    ? "Ganti TTD"
+                    : "Upload Gambar TTD"}
+                  <input
+                    type="file"
+                    accept="image/*"
+                    disabled={uploadingMySig}
+                    style={{ display: "none" }}
+                    onChange={(e) => void handleMySigPick(e)}
+                  />
+                </label>
+                {mySig && (
+                  <button
+                    type="button"
+                    className="btn-table-action danger"
+                    onClick={async () => {
+                      const ok = await appConfirm({
+                        tone: "danger",
+                        title: "Hapus Gambar TTD Anda?",
+                        message: "Gambar tanda tangan digital Anda akan dihapus dari surat PDF.",
+                        confirmLabel: "Ya, Hapus",
+                      });
+                      if (!ok) return;
+                      await deleteUserSignature(mySig.id, account.name);
+                      setMySig(null);
+                      onToast("Gambar TTD Anda dihapus.");
+                    }}
+                  >
+                    <Trash2 size={12} /> Hapus
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {mySig?.signatureDataUrl ? (
+              <div className="org-sig-canvas-box" style={{ height: 78 }}>
+                <img src={mySig.signatureDataUrl} alt={`TTD ${account.name}`} />
+              </div>
+            ) : (
+              <small className="muted-text" style={{ display: "block", lineHeight: 1.45 }}>
+                Belum ada gambar TTD. Upload gambar tanda tangan (disarankan{" "}
+                <strong>PNG transparan</strong>) agar otomatis tampil di Surat Cuti, SKP, &amp;
+                dokumen PDF Anda.
+              </small>
+            )}
           </div>
 
           <div className="modal-foot">

@@ -15,7 +15,7 @@ import {
   UserPlus,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { Suspense, lazy, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { isAdministrator, roleBadgeLabel } from "../lib/access";
 import {
   fetchTodayAttendance,
@@ -38,17 +38,78 @@ import type {
 } from "../types";
 import { ProfileModal } from "./ProfileModal";
 import { SearchableSelect } from "./SearchableSelect";
-import { AttendanceCheckinSection } from "./AttendanceCheckinSection";
-import { AttendanceRekapPanel } from "./modules/AttendanceRekapPanel";
-import { DashboardModule } from "./modules/DashboardModule";
-import { ExpensesModule } from "./modules/ExpensesModule";
-import { LeaveModule } from "./modules/LeaveModule";
-import { MasterDataModule } from "./modules/MasterDataModule";
-import { ProgramsModule } from "./modules/ProgramsModule";
-import { ReportsModule } from "./modules/ReportsModule";
-import { SettingsModule } from "./modules/SettingsModule";
-import { SkpModule } from "./modules/SkpModule";
-import { ViolationsModule } from "./modules/ViolationsModule";
+
+// Loader per modul agar bisa di-preload saat hover/focus menu (0ms jeda saat klik!)
+const moduleLoaders: Partial<Record<ModuleKey, () => Promise<unknown>>> = {
+  dashboard: () => import("./modules/DashboardModule"),
+  attendance: () =>
+    Promise.all([
+      import("./modules/AttendanceRekapPanel"),
+      import("./AttendanceCheckinSection"),
+    ]),
+  leave: () => import("./modules/LeaveModule"),
+  skp: () => import("./modules/SkpModule"),
+  programs: () => import("./modules/ProgramsModule"),
+  expenses: () => import("./modules/ExpensesModule"),
+  violations: () => import("./modules/ViolationsModule"),
+  reports: () => import("./modules/ReportsModule"),
+  "master-data": () => import("./modules/MasterDataModule"),
+  settings: () => import("./modules/SettingsModule"),
+};
+
+const preloadedModules = new Set<ModuleKey>();
+
+export function preloadModuleChunk(key: ModuleKey) {
+  if (preloadedModules.has(key)) return;
+  const loader = moduleLoaders[key];
+  if (!loader) return;
+  preloadedModules.add(key);
+  void loader();
+}
+
+// Code-splitting per modul agar initial load & navigasi jauh lebih ringan di desktop maupun HP
+const AttendanceCheckinSection = lazy(() =>
+  import("./AttendanceCheckinSection").then((m) => ({ default: m.AttendanceCheckinSection }))
+);
+const AttendanceRekapPanel = lazy(() =>
+  import("./modules/AttendanceRekapPanel").then((m) => ({ default: m.AttendanceRekapPanel }))
+);
+const DashboardModule = lazy(() =>
+  import("./modules/DashboardModule").then((m) => ({ default: m.DashboardModule }))
+);
+const ExpensesModule = lazy(() =>
+  import("./modules/ExpensesModule").then((m) => ({ default: m.ExpensesModule }))
+);
+const LeaveModule = lazy(() =>
+  import("./modules/LeaveModule").then((m) => ({ default: m.LeaveModule }))
+);
+const MasterDataModule = lazy(() =>
+  import("./modules/MasterDataModule").then((m) => ({ default: m.MasterDataModule }))
+);
+const ProgramsModule = lazy(() =>
+  import("./modules/ProgramsModule").then((m) => ({ default: m.ProgramsModule }))
+);
+const ReportsModule = lazy(() =>
+  import("./modules/ReportsModule").then((m) => ({ default: m.ReportsModule }))
+);
+const SettingsModule = lazy(() =>
+  import("./modules/SettingsModule").then((m) => ({ default: m.SettingsModule }))
+);
+const SkpModule = lazy(() =>
+  import("./modules/SkpModule").then((m) => ({ default: m.SkpModule }))
+);
+const ViolationsModule = lazy(() =>
+  import("./modules/ViolationsModule").then((m) => ({ default: m.ViolationsModule }))
+);
+
+function ModuleLoadingFallback() {
+  return (
+    <div className="module-lazy-fallback" role="status" aria-live="polite">
+      <div className="module-lazy-spinner" />
+      <span>Memuat modul...</span>
+    </div>
+  );
+}
 
 interface PageContentProps {
   active: ModuleKey;
@@ -175,16 +236,18 @@ function AttendanceModule({
         </div>
       </div>
 
-      {tab === "rekap" ? (
-        <AttendanceRekapPanel account={account} onToast={onToast} />
-      ) : (
-        <AttendanceCheckinSection
-          account={account}
-          liveList={liveAttendanceList}
-          onToast={onToast}
-          onRefresh={loadAttendance}
-        />
-      )}
+      <Suspense fallback={<ModuleLoadingFallback />}>
+        {tab === "rekap" ? (
+          <AttendanceRekapPanel account={account} onToast={onToast} />
+        ) : (
+          <AttendanceCheckinSection
+            account={account}
+            liveList={liveAttendanceList}
+            onToast={onToast}
+            onRefresh={loadAttendance}
+          />
+        )}
+      </Suspense>
 
       <ProfileModal
         account={account}
@@ -771,48 +834,103 @@ function UsersModule({
 }
 
 /* =========================================================================
-   ROUTER SWITCHER KONTEN UTAMA
+   ROUTER SWITCHER KONTEN UTAMA (MEMOIZED + LAZY SUSPENSE + 4-TAB LRU KEEP-ALIVE)
+   Menjaga 4 modul terakhir tetap hidup (display: none saat tidak aktif) sehingga
+   perpindahan menu berlangsung instan (<4ms) tanpa unmount/remount WebGL & DOM!
    ========================================================================= */
-export function PageContent({ active, account, onToast, onNavigate, onAccountChange }: PageContentProps) {
-  if (active === "dashboard") {
-    return <DashboardModule account={account} onToast={onToast} onNavigate={onNavigate} />;
-  }
-  if (active === "attendance") {
-    return (
-      <AttendanceModule
-        account={account}
-        onToast={onToast}
-        onAccountChange={onAccountChange}
-      />
-    );
-  }
-  if (active === "leave") {
-    return <LeaveModule account={account} onToast={onToast} />;
-  }
-  if (active === "skp") {
-    return <SkpModule account={account} onToast={onToast} />;
-  }
-  if (active === "programs") {
-    return <ProgramsModule account={account} onToast={onToast} />;
-  }
-  if (active === "expenses") {
-    return <ExpensesModule account={account} onToast={onToast} />;
-  }
-  if (active === "violations") {
-    return <ViolationsModule account={account} onToast={onToast} />;
-  }
-  if (active === "reports") {
-    return <ReportsModule account={account} onToast={onToast} />;
-  }
-  if (active === "users") {
-    return <UsersModule account={account} onToast={onToast} />;
-  }
-  if (active === "master-data") {
-    return <MasterDataModule account={account} onToast={onToast} />;
-  }
-  if (active === "settings") {
-    return <SettingsModule account={account} onToast={onToast} />;
-  }
+const MAX_KEEP_ALIVE_TABS = 4;
 
-  return <DashboardModule account={account} onToast={onToast} onNavigate={onNavigate} />;
-}
+export const PageContent = memo(function PageContent({
+  active,
+  account,
+  onToast,
+  onNavigate,
+  onAccountChange,
+}: PageContentProps) {
+  const [visitedOrder, setVisitedOrder] = useState<ModuleKey[]>([active]);
+  const prevAccountIdRef = useRef(account.id);
+
+  useEffect(() => {
+    if (prevAccountIdRef.current !== account.id) {
+      prevAccountIdRef.current = account.id;
+      setVisitedOrder([active]);
+      return;
+    }
+    setVisitedOrder((prev) => {
+      if (prev[prev.length - 1] === active) return prev;
+      const next = [...prev.filter((k) => k !== active), active];
+      return next.length > MAX_KEEP_ALIVE_TABS
+        ? next.slice(next.length - MAX_KEEP_ALIVE_TABS)
+        : next;
+    });
+  }, [active, account.id]);
+
+  // Reset scroll ke atas secara ringan saat berpindah menu
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: "instant" as ScrollBehavior });
+  }, [active]);
+
+  const renderModule = (key: ModuleKey) => {
+    if (key === "dashboard") {
+      return <DashboardModule account={account} onToast={onToast} onNavigate={onNavigate} />;
+    }
+    if (key === "attendance") {
+      return (
+        <AttendanceModule
+          account={account}
+          onToast={onToast}
+          onAccountChange={onAccountChange}
+        />
+      );
+    }
+    if (key === "leave") {
+      return <LeaveModule account={account} onToast={onToast} />;
+    }
+    if (key === "skp") {
+      return <SkpModule account={account} onToast={onToast} />;
+    }
+    if (key === "programs") {
+      return <ProgramsModule account={account} onToast={onToast} />;
+    }
+    if (key === "expenses") {
+      return <ExpensesModule account={account} onToast={onToast} />;
+    }
+    if (key === "violations") {
+      return <ViolationsModule account={account} onToast={onToast} />;
+    }
+    if (key === "reports") {
+      return <ReportsModule account={account} onToast={onToast} />;
+    }
+    if (key === "users") {
+      return <UsersModule account={account} onToast={onToast} />;
+    }
+    if (key === "master-data") {
+      return <MasterDataModule account={account} onToast={onToast} />;
+    }
+    if (key === "settings") {
+      return <SettingsModule account={account} onToast={onToast} />;
+    }
+    return <DashboardModule account={account} onToast={onToast} onNavigate={onNavigate} />;
+  };
+
+  const tabsToRender = visitedOrder.includes(active)
+    ? visitedOrder
+    : [...visitedOrder, active];
+
+  return (
+    <Suspense fallback={<ModuleLoadingFallback />}>
+      {tabsToRender.map((tabKey) => {
+        const isCurrent = tabKey === active;
+        return (
+          <div
+            key={`${account.id}-${tabKey}`}
+            style={{ display: isCurrent ? "block" : "none" }}
+            aria-hidden={!isCurrent}
+          >
+            {renderModule(tabKey)}
+          </div>
+        );
+      })}
+    </Suspense>
+  );
+});

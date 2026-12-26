@@ -80,13 +80,13 @@ export const navigation: NavigationGroup[] = [
       },
       {
         key: "master-data",
-        label: "Master Data",
-        description: "Master SKU barang, mapping TS per kota, dan hari libur",
+        label: "Setting",
+        description: "Master SKU barang, mapping TS per kota, dan jadwal libur",
         subItems: ["Data SKU Produk", "Holiday Setting"],
       },
       {
         key: "settings",
-        label: "Settings",
+        label: "Setting Sistem",
         description: "Pengaturan permission matrix dan audit trail",
         subItems: ["Matrix Akses", "Audit Sistem"],
       },

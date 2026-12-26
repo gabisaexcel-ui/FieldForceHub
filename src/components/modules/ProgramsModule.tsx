@@ -16,6 +16,7 @@ import {
   Plus,
   RotateCcw,
   Search,
+  Send,
   Store,
   Tag,
   Trash2,
@@ -48,8 +49,10 @@ import {
   getLocalTodayIso,
   resubmitProgramDocumentation,
   submitProgramDocumentation,
+  updateDraftProgramDocumentation,
   updateProgramTask,
   verifyProgramDocumentation,
+  withdrawProgramSubmissionToDraft,
 } from "../../lib/programTrackerService";
 import { fetchSkpDocuments } from "../../lib/skpService";
 import type {
@@ -60,6 +63,7 @@ import type {
   ProgramTrackerTask,
   SkpDocument,
 } from "../../types";
+import { RupiahInput } from "../NumericInput";
 import { SearchableSelect } from "../SearchableSelect";
 import { StatusBadge } from "../StatusBadge";
 import { TablePagination } from "../TablePagination";
@@ -264,9 +268,9 @@ export function ProgramsModule({
   ]);
   const [savingTask, setSavingTask] = useState(false);
 
-  // Modal 2: Lapor Dokumentasi Foto / Kirim Ulang Revisi (Manpower)
+  // Modal 2: Lapor Dokumentasi Foto / Kirim Ulang Revisi / Edit Draft (Manpower)
   const [reportModalTarget, setReportModalTarget] = useState<{
-    mode: "new" | "resubmit";
+    mode: "new" | "resubmit" | "edit_draft";
     task?: ProgramTrackerTask;
     existingSubmission?: ProgramTrackerItem;
   } | null>(null);
@@ -440,16 +444,20 @@ export function ProgramsModule({
     return combinedTasks.filter((t) => t.targetRoles.includes(account.role));
   }, [combinedTasks, isFcOrAdmin, account.role]);
 
-  // Role scoping untuk Riwayat Laporan Foto
+  // Role scoping untuk Riwayat Laporan Foto (sembunyikan Draft milik orang lain dari FC/TS/KAM)
   const roleScopedItems = useMemo(() => {
-    if (isFcOrAdmin || account.role === "KAM" || account.role === "TS") return items;
     const myName = account.name.toLowerCase();
     const myCode = (account.code || account.username || "").toLowerCase();
-    return items.filter(
-      (i) =>
-        i.owner.toLowerCase() === myName ||
-        (myCode && i.ownerCode && i.ownerCode.toLowerCase() === myCode)
-    );
+    const isMine = (i: ProgramTrackerItem) =>
+      i.owner.toLowerCase() === myName ||
+      Boolean(myCode && i.ownerCode && i.ownerCode.toLowerCase() === myCode);
+
+    if (isFcOrAdmin || account.role === "KAM" || account.role === "TS") {
+      return account.level === "master"
+        ? items
+        : items.filter((i) => i.verificationStatus !== "Draft" || isMine(i));
+    }
+    return items.filter((i) => isMine(i));
   }, [items, isFcOrAdmin, account]);
 
   const citiesList = useMemo(() => {
@@ -797,8 +805,8 @@ export function ProgramsModule({
     setDraftPhotos([]);
   };
 
-  const openResubmitReportModal = async (sub: ProgramTrackerItem) => {
-    setReportModalTarget({ mode: "resubmit", existingSubmission: sub });
+  const openResubmitReportModal = async (sub: ProgramTrackerItem, mode: "resubmit" | "edit_draft" = "resubmit") => {
+    setReportModalTarget({ mode, existingSubmission: sub });
     setReportDate(sub.reportDate || getLocalTodayIso());
     setReportNotes(sub.notes || "");
     setRevisionResponse("");
@@ -903,7 +911,29 @@ export function ProgramsModule({
 
     setSavingReport(true);
     try {
-      if (reportModalTarget.mode === "resubmit" && reportModalTarget.existingSubmission) {
+      if (reportModalTarget.mode === "edit_draft" && reportModalTarget.existingSubmission) {
+        const res = await updateDraftProgramDocumentation(
+          reportModalTarget.existingSubmission.id,
+          account,
+          {
+            reportDate,
+            notes: reportNotes,
+            photoFiles: cleanPhotos,
+            sendNow: true,
+          }
+        );
+        if (!res.success) {
+          await appAlert({
+            tone: "error",
+            title: "Gagal Mengirim Draft Laporan",
+            message: res.error || "Periksa kembali foto dan keterangan dokumentasi.",
+          });
+          return;
+        }
+        if (res.items) setItems(res.items);
+        setReportModalTarget(null);
+        onToast("Draft laporan diperbarui & dikirim ulang ke FC!");
+      } else if (reportModalTarget.mode === "resubmit" && reportModalTarget.existingSubmission) {
         const res = await resubmitProgramDocumentation(
           reportModalTarget.existingSubmission.id,
           account,
@@ -986,6 +1016,43 @@ export function ProgramsModule({
     } finally {
       setSavingFcRevision(false);
     }
+  };
+
+  const handleWithdrawSubmissionToDraft = async (sub: ProgramTrackerItem) => {
+    const ok = await appConfirm({
+      tone: "warning",
+      title: `Batalkan Kirim Laporan Foto (${sub.store})?`,
+      message: `Laporan dokumentasi tanggal ${formatIndoDate(
+        sub.reportDate
+      )} akan ditarik ke Draft agar Anda bisa melihat, mengedit, menghapus, atau mengirimnya lagi ke FC.`,
+      confirmLabel: "Ya, Tarik ke Draft",
+    });
+    if (!ok) return;
+    const next = await withdrawProgramSubmissionToDraft(sub.id, account);
+    setItems(next);
+    if (detailTarget?.id === sub.id) {
+      setDetailTarget(next.find((x) => x.id === sub.id) || null);
+    }
+    onToast("Laporan ditarik ke Draft. Anda bisa Edit, Hapus, atau Kirim Lagi.");
+  };
+
+  const handleQuickResendDraftSubmission = async (sub: ProgramTrackerItem) => {
+    const res = await updateDraftProgramDocumentation(sub.id, account, {
+      reportDate: sub.reportDate || getLocalTodayIso(),
+      notes: sub.notes,
+      photoFiles: getItemPhotoFiles(sub),
+      sendNow: true,
+    });
+    if (!res.success) {
+      await appAlert({
+        tone: "warning",
+        title: "Tidak Dapat Mengirim Draft",
+        message: res.error || "Lengkapi foto & keterangan terlebih dahulu lewat tombol Edit.",
+      });
+      return;
+    }
+    if (res.items) setItems(res.items);
+    onToast(`Laporan dokumentasi ${sub.store} berhasil dikirim ulang ke FC!`);
   };
 
   const handleDeleteSubmission = async (sub: ProgramTrackerItem) => {
@@ -1595,7 +1662,47 @@ export function ProgramsModule({
                                 </button>
                               )}
 
-                              {(isFcOrAdmin || (isOwner && st !== "Terverifikasi")) && (
+                              {st === "Draft" && (isOwner || account.level === "master") && (
+                                <>
+                                  <button
+                                    type="button"
+                                    className="btn-table-action green"
+                                    onClick={() => void handleQuickResendDraftSubmission(sub)}
+                                    title="Kirim ulang draft laporan ke FC"
+                                  >
+                                    <Send size={12} /> Kirim Lagi
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn-table-action outline"
+                                    onClick={() => void openResubmitReportModal(sub, "edit_draft")}
+                                    title="Edit foto, tanggal, atau keterangan draft"
+                                  >
+                                    <Edit2 size={12} /> Edit
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn-table-action danger"
+                                    onClick={() => void handleDeleteSubmission(sub)}
+                                    title="Hapus draft laporan permanen"
+                                  >
+                                    <Trash2 size={12} /> Hapus
+                                  </button>
+                                </>
+                              )}
+
+                              {isOwner && st === "Menunggu Verifikasi" && !isFcOrAdmin && (
+                                <button
+                                  type="button"
+                                  className="btn-table-action amber"
+                                  onClick={() => void handleWithdrawSubmissionToDraft(sub)}
+                                  title="Tarik pengiriman laporan ke Draft sebelum diverifikasi FC"
+                                >
+                                  <RotateCcw size={12} /> Batal Kirim
+                                </button>
+                              )}
+
+                              {st !== "Draft" && (isFcOrAdmin || (isOwner && st === "Revisi")) && (
                                 <button
                                   type="button"
                                   className="btn-table-action danger"
@@ -2013,8 +2120,47 @@ export function ProgramsModule({
                                         </button>
                                       )}
 
-                                    {(isFcOrAdmin ||
-                                      (isOwner && st !== "Terverifikasi")) && (
+                                    {st === "Draft" && (isOwner || account.level === "master") && (
+                                      <>
+                                        <button
+                                          type="button"
+                                          className="btn-table-action green"
+                                          onClick={() => void handleQuickResendDraftSubmission(sub)}
+                                          title="Kirim ulang draft laporan ke FC"
+                                        >
+                                          <Send size={12} /> Kirim Lagi
+                                        </button>
+                                        <button
+                                          type="button"
+                                          className="btn-table-action outline"
+                                          onClick={() => void openResubmitReportModal(sub, "edit_draft")}
+                                          title="Edit foto, tanggal, atau keterangan draft"
+                                        >
+                                          <Edit2 size={12} /> Edit
+                                        </button>
+                                        <button
+                                          type="button"
+                                          className="btn-table-action danger"
+                                          onClick={() => void handleDeleteSubmission(sub)}
+                                          title="Hapus draft laporan permanen"
+                                        >
+                                          <Trash2 size={12} /> Hapus
+                                        </button>
+                                      </>
+                                    )}
+
+                                    {isOwner && st === "Menunggu Verifikasi" && !isFcOrAdmin && (
+                                      <button
+                                        type="button"
+                                        className="btn-table-action amber"
+                                        onClick={() => void handleWithdrawSubmissionToDraft(sub)}
+                                        title="Tarik pengiriman laporan ke Draft sebelum diverifikasi FC"
+                                      >
+                                        <RotateCcw size={12} /> Batal Kirim
+                                      </button>
+                                    )}
+
+                                    {st !== "Draft" && (isFcOrAdmin || (isOwner && st === "Revisi")) && (
                                       <button
                                         type="button"
                                         className="btn-table-action danger"
@@ -2241,13 +2387,12 @@ export function ProgramsModule({
               <div className="input-row-dual">
                 <div className="input-group">
                   <label>Budget Program (Rp):</label>
-                  <input
-                    type="number"
-                    min={0}
+                  <RupiahInput
                     value={taskBudget}
-                    onChange={(e) => setTaskBudget(Number(e.target.value) || 0)}
+                    onChange={setTaskBudget}
+                    min={0}
                     readOnly={isLockedSkpTask}
-                    className={isLockedSkpTask ? "readonly-input" : ""}
+                    placeholder="Contoh: 5.000.000"
                   />
                 </div>
                 <div className="input-group">
@@ -2465,6 +2610,46 @@ export function ProgramsModule({
                   >
                     Batal
                   </button>
+                  {reportModalTarget.mode === "edit_draft" && reportModalTarget.existingSubmission && (
+                    <button
+                      type="button"
+                      className="btn-soft-action"
+                      disabled={savingReport || uploadingPhotos}
+                      onClick={async () => {
+                        const cleanPhotos: ProgramTrackerPhoto[] = draftPhotos.map(
+                          ({ isExisting: _ignored, ...rest }) => rest
+                        );
+                        setSavingReport(true);
+                        try {
+                          const res = await updateDraftProgramDocumentation(
+                            reportModalTarget.existingSubmission!.id,
+                            account,
+                            {
+                              reportDate,
+                              notes: reportNotes,
+                              photoFiles: cleanPhotos,
+                              sendNow: false,
+                            }
+                          );
+                          if (!res.success) {
+                            await appAlert({
+                              tone: "warning",
+                              title: "Gagal Menyimpan Draft",
+                              message: res.error || "Periksa kembali isian.",
+                            });
+                            return;
+                          }
+                          if (res.items) setItems(res.items);
+                          setReportModalTarget(null);
+                          onToast("Perubahan draft laporan berhasil disimpan!");
+                        } finally {
+                          setSavingReport(false);
+                        }
+                      }}
+                    >
+                      Simpan Draft
+                    </button>
+                  )}
                   <button
                     type="submit"
                     className="btn-primary-action"
@@ -2472,6 +2657,8 @@ export function ProgramsModule({
                   >
                     {savingReport
                       ? "Menyimpan..."
+                      : reportModalTarget.mode === "edit_draft"
+                      ? "Simpan & Kirim Lagi ke FC"
                       : isResubmit
                       ? "Kirim Ulang Revisi ke FC"
                       : "Simpan & Kirim ke FC"}

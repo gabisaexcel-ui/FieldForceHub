@@ -536,7 +536,7 @@ export function AttendanceRekapPanel({
           </span>
           {holidayDaySet.size > 0 && (
             <span className="legend-pill">
-              <strong className="box-code red">★</strong> Libur Nasional/Area ({holidayDaySet.size} hr)
+              <strong className="box-code red">L</strong> Libur Nasional/Area ({holidayDaySet.size} hr)
             </span>
           )}
         </div>
@@ -700,7 +700,7 @@ export function AttendanceRekapPanel({
                   >
                     <span className="day-num">
                       {day}
-                      {holidayDaySet.has(day) ? "★" : ""}
+                      {holidayDaySet.has(day) ? <span className="day-holiday-dot" /> : null}
                     </span>
                   </th>
                 ))}
@@ -847,7 +847,7 @@ export function AttendanceRekapPanel({
                   </div>
                   <p style={{ margin: "4px 0 0", fontSize: 12.5 }}>
                     {cellDetail.isScheduledOff
-                      ? "Tanggal ini terdaftar sebagai hari libur mingguan (OFF) di Master Data -> Jadwal Libur & Holiday."
+                      ? "Tanggal ini terdaftar sebagai hari libur mingguan (OFF) di Setting -> Jadwal Libur & Holiday."
                       : "Tanggal ini menjadi hari OFF hasil persetujuan pengajuan Tukar Off."}
                   </p>
                 </div>

@@ -1,6 +1,7 @@
 import { AlertTriangle, CheckCircle2, HelpCircle, Info, ShieldAlert, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { NumberInput, RupiahInput } from "./NumericInput";
 
 export type DialogTone = "info" | "warning" | "danger" | "error" | "success";
 
@@ -27,7 +28,7 @@ interface PromptDialogRequest extends BaseDialogRequest {
   kind: "prompt";
   defaultValue?: string;
   placeholder?: string;
-  inputType?: "text" | "number" | "textarea";
+  inputType?: "text" | "number" | "textarea" | "rupiah";
   required?: boolean;
   resolve: (value: string | null) => void;
 }
@@ -84,7 +85,7 @@ export function appPrompt(
   options: BaseDialogRequest & {
     defaultValue?: string;
     placeholder?: string;
-    inputType?: "text" | "number" | "textarea";
+    inputType?: "text" | "number" | "textarea" | "rupiah";
     required?: boolean;
   }
 ): Promise<string | null> {
@@ -210,6 +211,26 @@ export function AppDialogHost() {
                 value={inputVal}
                 onChange={(e) => setInputVal(e.target.value)}
                 placeholder={current.placeholder || "Ketik di sini..."}
+              />
+            ) : current.inputType === "rupiah" ? (
+              <RupiahInput
+                autoFocus
+                value={inputVal ? Number(inputVal) : 0}
+                onChange={(num) => setInputVal(String(num))}
+                placeholder={current.placeholder || "0"}
+                onEnter={() => {
+                  if (!current.required || inputVal.trim()) dismiss(true);
+                }}
+              />
+            ) : current.inputType === "number" ? (
+              <NumberInput
+                autoFocus
+                value={inputVal ? Number(inputVal) : 0}
+                onChange={(num) => setInputVal(String(num))}
+                placeholder={current.placeholder || "0"}
+                onEnter={() => {
+                  if (!current.required || inputVal.trim()) dismiss(true);
+                }}
               />
             ) : (
               <input

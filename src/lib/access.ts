@@ -18,7 +18,7 @@ const userModules: Record<OperationalRole, ModuleKey[]> = {
   MDPS: ["dashboard", "attendance", "leave", "programs", "expenses", "violations", "reports"],
   Salesman: ["dashboard", "attendance", "leave", "skp", "programs", "expenses", "violations", "reports"],
   TS: ["dashboard", "skp", "programs", "reports"],
-  KAM: ["dashboard", "skp", "programs", "expenses", "reports"],
+  KAM: ["dashboard", "skp", "programs"],
 };
 
 // Modul khusus Administrator (full kendali akun, master data, & settings)
