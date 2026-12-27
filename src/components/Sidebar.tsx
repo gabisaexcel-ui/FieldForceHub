@@ -271,11 +271,6 @@ export const Sidebar = memo(function Sidebar({
             </div>
           )}
         </nav>
-
-        {/* Sidebar Footer matching mockup copyright */}
-        <div className="sidebar-footer">
-          <small className="copyright-tag">Copyright by Daysheet</small>
-        </div>
       </aside>
     </>
   );

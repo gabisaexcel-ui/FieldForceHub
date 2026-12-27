@@ -36,6 +36,7 @@ import type {
   ModuleKey,
   OperationalRole,
 } from "../types";
+import { DaySheetLoader } from "./DaySheetLoader";
 import { ProfileModal } from "./ProfileModal";
 import { SearchableSelect } from "./SearchableSelect";
 
@@ -103,12 +104,7 @@ const ViolationsModule = lazy(() =>
 );
 
 function ModuleLoadingFallback() {
-  return (
-    <div className="module-lazy-fallback" role="status" aria-live="polite">
-      <div className="module-lazy-spinner" />
-      <span>Memuat modul...</span>
-    </div>
-  );
+  return <DaySheetLoader label="Memuat sistem..." size="lg" fullscreen showCopyright />;
 }
 
 interface PageContentProps {

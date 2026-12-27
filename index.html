@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#071a38" />
     <meta name="description" content="FieldForce Hub — pusat operasional field force, attendance, program, SKP, dan expenses." />
+    <link rel="icon" type="image/png" href="/daysheet-logo.png" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -12,9 +13,95 @@
       rel="stylesheet"
     />
     <title>FieldForce Hub</title>
+    <style>
+      .ds-boot-splash {
+        position: fixed;
+        inset: 0;
+        z-index: 2000;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 16px;
+        background: #f3f6fa;
+        font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      }
+      .ds-boot-stage {
+        position: relative;
+        width: 128px;
+        height: 128px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .ds-boot-track {
+        position: absolute;
+        inset: 0;
+        border-radius: 999px;
+        border: 5px solid #e2e8f0;
+        box-sizing: border-box;
+      }
+      .ds-boot-arc {
+        position: absolute;
+        inset: 0;
+        border-radius: 999px;
+        background: conic-gradient(from 0deg, #4BB3FD 0deg, #009485 165deg, rgba(75, 179, 253, 0) 270deg, transparent 360deg);
+        -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 5px), #000 calc(100% - 4.5px));
+        mask: radial-gradient(farthest-side, transparent calc(100% - 5px), #000 calc(100% - 4.5px));
+        transform-origin: center center;
+        animation: dsBootSpin 0.95s linear infinite;
+      }
+      .ds-boot-logo {
+        position: relative;
+        z-index: 1;
+        width: 96px;
+        height: 96px;
+        border-radius: 999px;
+        background: #ffffff;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        box-shadow: 0 8px 24px rgba(15, 23, 42, 0.09);
+        border: 1px solid #e8eef5;
+        overflow: hidden;
+      }
+      .ds-boot-logo img {
+        width: 96%;
+        height: 96%;
+        object-fit: contain;
+        border-radius: 999px;
+        display: block;
+      }
+      .ds-boot-text {
+        font-size: 14px;
+        font-weight: 600;
+        color: #334155;
+      }
+      .ds-boot-copy {
+        font-size: 12px;
+        font-weight: 500;
+        color: #94a3b8;
+      }
+      @keyframes dsBootSpin {
+        from { transform: rotate(0deg); }
+        to { transform: rotate(360deg); }
+      }
+    </style>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div class="ds-boot-splash" role="status" aria-label="Memuat aplikasi">
+        <div class="ds-boot-stage">
+          <span class="ds-boot-track"></span>
+          <span class="ds-boot-arc"></span>
+          <div class="ds-boot-logo">
+            <img src="/daysheet-logo.png" alt="DaySheet" />
+          </div>
+        </div>
+        <span class="ds-boot-text">Memuat sistem...</span>
+        <small class="ds-boot-copy">&copy; daysheet.id 2026</small>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

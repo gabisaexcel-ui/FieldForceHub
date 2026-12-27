@@ -383,6 +383,22 @@ export const Topbar = memo(function Topbar({
           />
         </div>
 
+        {/* Subtle Center Copyright Badge (antara Search & Profil, klik menuju daysheet.id) */}
+        <div className="topbar-center-credit" aria-label="Copyright daysheet.id 2026">
+          <a
+            href="https://daysheet.id"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="topbar-credit-pill"
+            title="Kunjungi daysheet.id"
+          >
+            <img src="/daysheet-logo.png" alt="DaySheet" className="topbar-credit-logo" />
+            <span className="topbar-credit-text">
+              &copy; <strong>daysheet.id</strong> <em>2026</em>
+            </span>
+          </a>
+        </div>
+
         <div className="topbar-actions">
           {/* Realtime Live Indicator */}
           <div

@@ -52,6 +52,7 @@ import type {
   ViolationRecord,
   WeeklyOffSchedule,
 } from "../../types";
+import { DaySheetLoader } from "../DaySheetLoader";
 import { StatusBadge } from "../StatusBadge";
 import { SearchableSelect } from "../SearchableSelect";
 
@@ -1425,10 +1426,7 @@ export function DashboardModule({
         <Suspense
           fallback={
             <article className="panel mp-map-card" style={{ padding: 28, textAlign: "center" }}>
-              <div className="module-lazy-fallback">
-                <div className="module-lazy-spinner" />
-                <span>Memuat peta interaktif sebaran manpower...</span>
-              </div>
+              <DaySheetLoader label="Memuat peta sebaran manpower..." size="sm" />
             </article>
           }
         >
