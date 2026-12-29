@@ -2731,89 +2731,82 @@ export async function generatePersonalExpensePdfBlob(
   periodLabel: string
 ): Promise<Blob> {
   const doc = new jsPDF();
-  const userClaims = claims.filter(
-    (c) =>
-      c.employee.toLowerCase() === employeeName.toLowerCase() &&
-      c.status !== "Draft"
-  );
-  const validClaims = userClaims.filter((c) => isExpCounted(c.status));
+  // Hanya tampilkan nota yang sudah Approved / Valid (Approved, Proses, Selesai) — abaikan Rejected, Pending, Draft
+  const validClaims = claims
+    .filter(
+      (c) =>
+        c.employee.toLowerCase() === employeeName.toLowerCase() &&
+        isExpCounted(c.status)
+    )
+    .slice()
+    .sort((a, b) => (a.date || "").localeCompare(b.date || ""));
+
   const grouped: Record<"ATK" | "PARKIR" | "PRINT", ExpenseClaim[]> = {
-    ATK: userClaims.filter((c) => normalizeExpCat(c.type) === "ATK"),
-    PARKIR: userClaims.filter((c) => normalizeExpCat(c.type) === "PARKIR"),
-    PRINT: userClaims.filter((c) => normalizeExpCat(c.type) === "PRINT"),
+    ATK: validClaims.filter((c) => normalizeExpCat(c.type) === "ATK"),
+    PARKIR: validClaims.filter((c) => normalizeExpCat(c.type) === "PARKIR"),
+    PRINT: validClaims.filter((c) => normalizeExpCat(c.type) === "PRINT"),
   };
 
   const sumByCat = (cat: "ATK" | "PARKIR" | "PRINT") =>
-    grouped[cat]
-      .filter((c) => isExpCounted(c.status))
-      .reduce((s, c) => s + c.amount, 0);
+    grouped[cat].reduce((s, c) => s + c.amount, 0);
 
   const totalAtk = sumByCat("ATK");
   const totalParkir = sumByCat("PARKIR");
   const totalPrint = sumByCat("PRINT");
   const grandTotal = totalAtk + totalParkir + totalPrint;
 
+  const cleanNoteLabel = (c: ExpenseClaim) => {
+    const rawNote = (c.notes || "").trim();
+    if (rawNote && !rawNote.startsWith("/api/media/") && !rawNote.startsWith("media://")) {
+      return pdfSafeText(rawNote);
+    }
+    const rawName = (c.receiptName || "").trim();
+    if (rawName && !rawName.startsWith("/api/media/") && !rawName.startsWith("media://")) {
+      return pdfSafeText(rawName);
+    }
+    return "-";
+  };
+
   let y = drawPdfKpiStrip(
     doc,
     [
       { label: "Nama Manpower", value: employeeName, accent: PDF_THEME.brandBlue },
       { label: "Periode Klaim", value: periodLabel, accent: PDF_THEME.skyAccent },
-      { label: "Nota Approved", value: `${validClaims.length} / ${userClaims.length} Nota`, accent: PDF_THEME.navy },
+      { label: "Total Nota Approved", value: `${validClaims.length} Nota`, accent: PDF_THEME.navy },
       { label: "Total Klaim Valid", value: currency.format(grandTotal), accent: PDF_THEME.emerald },
     ],
     PDF_MARGIN.top - 1
   );
 
-  // Ringkasan Total per Jenis (ATK, PARKIR, PRINT)
-  y = drawPdfSectionHeading(doc, "Ringkasan Klaim per Jenis (ATK, Parkir & Print)", y);
+  // Ringkasan Total per Jenis (ATK, PARKIR, PRINT) — khusus nota Approved / Valid
+  y = drawPdfSectionHeading(doc, "Ringkasan Klaim Approved per Jenis (ATK, Parkir & Print)", y);
   autoTable(doc, {
     ...DEFAULT_TABLE_STYLES,
     startY: y,
     theme: "grid",
-    head: [["Jenis Klaim", "Jumlah Nota", "Nota Approved", "Total Nominal Valid"]],
+    head: [["Jenis Klaim", "Jumlah Nota Approved", "Total Nominal Valid"]],
     body: [
-      [
-        "ATK",
-        `${grouped.ATK.length} nota`,
-        `${grouped.ATK.filter((c) => isExpCounted(c.status)).length} nota`,
-        currency.format(totalAtk),
-      ],
-      [
-        "PARKIR",
-        `${grouped.PARKIR.length} nota`,
-        `${grouped.PARKIR.filter((c) => isExpCounted(c.status)).length} nota`,
-        currency.format(totalParkir),
-      ],
-      [
-        "PRINT",
-        `${grouped.PRINT.length} nota`,
-        `${grouped.PRINT.filter((c) => isExpCounted(c.status)).length} nota`,
-        currency.format(totalPrint),
-      ],
+      ["ATK", `${grouped.ATK.length} nota`, currency.format(totalAtk)],
+      ["PARKIR", `${grouped.PARKIR.length} nota`, currency.format(totalParkir)],
+      ["PRINT", `${grouped.PRINT.length} nota`, currency.format(totalPrint)],
     ],
     foot: [
-      [
-        "TOTAL KESELURUHAN",
-        `${userClaims.length} nota`,
-        `${validClaims.length} nota`,
-        currency.format(grandTotal),
-      ],
+      ["TOTAL KESELURUHAN", `${validClaims.length} nota`, currency.format(grandTotal)],
     ],
     didParseCell: buildColumnAlignHook({
       0: "left",
       1: "center",
-      2: "center",
-      3: "right",
+      2: "right",
     }),
   });
 
   let cursorY = ((doc as any).lastAutoTable?.finalY || 110) + 8;
 
-  // Kumpulan Nota & Lampiran Foto dikelompokkan per jenis: ATK, PARKIR, PRINT
+  // Kumpulan Nota & Lampiran Foto (hanya Approved / Valid), foto diperkecil rapi 2 kolom
   const orderedCats: Array<{ key: "ATK" | "PARKIR" | "PRINT"; title: string }> = [
-    { key: "ATK", title: "Kumpulan Nota - Kategori ATK" },
-    { key: "PARKIR", title: "Kumpulan Nota - Kategori PARKIR" },
-    { key: "PRINT", title: "Kumpulan Nota - Kategori PRINT" },
+    { key: "ATK", title: "Kumpulan Nota Approved - Kategori ATK" },
+    { key: "PARKIR", title: "Kumpulan Nota Approved - Kategori PARKIR" },
+    { key: "PRINT", title: "Kumpulan Nota Approved - Kategori PRINT" },
   ];
 
   for (const catDef of orderedCats) {
@@ -2827,7 +2820,7 @@ export async function generatePersonalExpensePdfBlob(
     }
     cursorY = drawPdfSectionHeading(
       doc,
-      `${catDef.title} (${catList.length} Nota - Valid: ${currency.format(catSum)})`,
+      `${catDef.title} (${catList.length} Nota - Total: ${currency.format(catSum)})`,
       cursorY
     );
 
@@ -2842,7 +2835,7 @@ export async function generatePersonalExpensePdfBlob(
         c.date,
         currency.format(c.amount),
         c.status,
-        pdfSafeText(c.notes || c.receiptName || c.receiptPhoto || "-"),
+        cleanNoteLabel(c),
       ]),
       foot: [["", "", `SUBTOTAL ${catDef.key}`, currency.format(catSum), "", `${catList.length} nota`]],
       columnStyles: {
@@ -2864,7 +2857,20 @@ export async function generatePersonalExpensePdfBlob(
 
     cursorY = ((doc as any).lastAutoTable?.finalY || cursorY + 30) + 6;
 
-    // Lampirkan foto nota untuk kategori ini dengan proporsi asli (tidak gepeng/terpotong)
+    // Siapkan lampiran foto nota kategori ini (diperkecil proporsional & disusun grid 2 kolom agar ringkas)
+    const photoCards: Array<{
+      claim: ExpenseClaim;
+      idx: number;
+      dataUrl: string;
+      drawW: number;
+      drawH: number;
+    }> = [];
+
+    const cardW = 88;
+    const cardGap = 6;
+    const maxImgW = 80;
+    const maxImgH = 44;
+
     for (let i = 0; i < catList.length; i += 1) {
       const c = catList[i];
       const key = c.receiptKey || c.receiptPhoto;
@@ -2872,51 +2878,62 @@ export async function generatePersonalExpensePdfBlob(
       if (!dataUrl || !dataUrl.startsWith("data:image/")) continue;
 
       const dims = await getImageDimensionsFromDataUrl(dataUrl);
-      const maxW = 110;
-      const maxH = 68;
-      let drawW = 78;
-      let drawH = 52;
+      let drawW = 54;
+      let drawH = 38;
       if (dims && dims.width > 0 && dims.height > 0) {
         const ratio = dims.width / dims.height;
-        if (maxW / maxH > ratio) {
-          drawH = maxH;
-          drawW = Math.max(24, maxH * ratio);
+        if (maxImgW / maxImgH > ratio) {
+          drawH = maxImgH;
+          drawW = Math.max(18, maxImgH * ratio);
         } else {
-          drawW = maxW;
-          drawH = Math.max(24, maxW / ratio);
+          drawW = maxImgW;
+          drawH = Math.max(18, maxImgW / ratio);
         }
       }
-      const boxH = drawH + 14;
+      photoCards.push({ claim: c, idx: i + 1, dataUrl, drawW, drawH });
+    }
+
+    for (let p = 0; p < photoCards.length; p += 2) {
+      const pair = photoCards.slice(p, p + 2);
+      const rowImgH = Math.max(...pair.map((item) => item.drawH));
+      const boxH = rowImgH + 14;
 
       if (cursorY + boxH > 272) {
         doc.addPage();
         cursorY = PDF_MARGIN.top + 2;
       }
 
-      doc.setFillColor(...PDF_THEME.white);
-      doc.setDrawColor(...PDF_THEME.border);
-      doc.setLineWidth(0.25);
-      doc.rect(14, cursorY, 182, boxH, "FD");
+      pair.forEach((item, colIdx) => {
+        const boxX = 14 + colIdx * (cardW + cardGap);
+        doc.setFillColor(...PDF_THEME.white);
+        doc.setDrawColor(...PDF_THEME.border);
+        doc.setLineWidth(0.25);
+        doc.roundedRect(boxX, cursorY, cardW, boxH, 1.5, 1.5, "FD");
 
-      doc.setFont("helvetica", "bold");
-      doc.setFontSize(8.2);
-      doc.setTextColor(...PDF_THEME.ink);
-      doc.text(
-        pdfSafeText(
-          `[${catDef.key}] Nota #${i + 1} (${c.id}) - ${c.date}  |  ${currency.format(c.amount)}  |  ${c.status}`
-        ),
-        18,
-        cursorY + 6
-      );
-      try {
-        const format = dataUrl.includes("image/png") ? "PNG" : "JPEG";
-        doc.addImage(dataUrl, format, 18, cursorY + 9, drawW, drawH);
-      } catch {
-        doc.setFont("helvetica", "italic");
-        doc.setFontSize(8);
-        doc.setTextColor(...PDF_THEME.slateMuted);
-        doc.text("[Gambar nota tersimpan]", 18, cursorY + 18);
-      }
+        doc.setFont("helvetica", "bold");
+        doc.setFontSize(7.4);
+        doc.setTextColor(...PDF_THEME.ink);
+        doc.text(
+          pdfSafeText(
+            `#${item.idx} ${item.claim.id} • ${item.claim.date} • ${currency.format(item.claim.amount)}`
+          ),
+          boxX + 3.5,
+          cursorY + 5.5
+        );
+
+        const imgX = boxX + (cardW - item.drawW) / 2;
+        const imgY = cursorY + 8.5 + (rowImgH - item.drawH) / 2;
+        try {
+          const format = item.dataUrl.includes("image/png") ? "PNG" : "JPEG";
+          doc.addImage(item.dataUrl, format, imgX, imgY, item.drawW, item.drawH);
+        } catch {
+          doc.setFont("helvetica", "italic");
+          doc.setFontSize(7.5);
+          doc.setTextColor(...PDF_THEME.slateMuted);
+          doc.text("[Gambar nota tersimpan]", boxX + 4, cursorY + 18);
+        }
+      });
+
       cursorY += boxH + 4;
     }
     cursorY += 3;
@@ -2932,6 +2949,7 @@ export async function generatePersonalExpensePdfBlob(
     [
       {
         header: "Prepared By (FC)",
+        roleQuery: "FC",
         name: "Siti Firdaus",
         roleLabel: "Field Coordinator",
       },
@@ -2949,7 +2967,7 @@ export async function generatePersonalExpensePdfBlob(
     cursorY + 2
   );
 
-  const empArea = userClaims.find((c) => c.area)?.area;
+  const empArea = validClaims.find((c) => c.area)?.area;
   applyPdfHeaderFooter(doc, {
     title: "KOMPILASI NOTA EXPENSES (ATK, PARKIR & PRINT)",
     subtitle: `${employeeName} • ${periodLabel}`,

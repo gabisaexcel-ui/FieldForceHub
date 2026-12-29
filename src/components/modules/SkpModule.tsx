@@ -54,14 +54,17 @@ import {
   fileToDataUrl,
   generateMediaKey,
   getMediaLocally,
+  resolveVerifiedMediaUrl,
   saveMediaLocally,
 } from "../../lib/mediaStorageService";
-import { findUserSignatureDataUrl } from "../../lib/orgConfigService";
+import { fetchUserSignatures } from "../../lib/orgConfigService";
 import {
   approveAdditionalStore,
   cancelRejectAdditionalStore,
   cancelSalesmanSkpReport,
   cancelSendSkpToTs,
+  cancelStoreSignedApprovalAsFc,
+  cancelStoreSignedSkpSubmission,
   cancelTsSignature,
   claimSkpForTsReview,
   createSkpDocumentsBatch,
@@ -76,12 +79,15 @@ import {
   requestSkpRevisionFromTs,
   resubmitAdditionalStoreDraft,
   reviewAndSendToTs,
+  reviewStoreSignedSkpAsFc,
   signSkpAsTs,
+  submitStoreSignedSkpAsSalesman,
   updateSkpClaim,
   updateSkpDocument,
   verifySkpExecutionAsFc,
   withdrawAdditionalStoreToDraft,
 } from "../../lib/skpService";
+import { InlineSignaturePicker } from "../InlineSignaturePicker";
 import { NumberInput, RupiahInput } from "../NumericInput";
 import { SearchableSelect } from "../SearchableSelect";
 import { TablePagination } from "../TablePagination";
@@ -97,6 +103,8 @@ import { StatusBadge } from "../StatusBadge";
 
 const SIGNED_FOR_SALESMAN_STATUSES = new Set([
   "Sudah TTD",
+  "Menunggu Review TTD Toko",
+  "TTD Toko Disetujui",
   "Menunggu Verifikasi FC",
   "Program Jalan",
   "Program Tidak Jalan",
@@ -346,10 +354,17 @@ export function SkpModule({
   const [tsSignatureText, setTsSignatureText] = useState(`TTD_${account.name}`);
   const [revisionModalTarget, setRevisionModalTarget] = useState<{
     doc: SkpDocument;
-    direction: "ts_to_fc" | "fc_to_salesman";
+    direction: "ts_to_fc" | "fc_to_salesman" | "fc_to_salesman_store_sign";
   } | null>(null);
   const [revisionNoteInput, setRevisionNoteInput] = useState("");
   const [submittingRevision, setSubmittingRevision] = useState(false);
+
+  // Modal Salesman Upload File SKP Sudah TTD Toko (sebelum FC review & sebelum Lapor Jalan/Tidak Jalan)
+  const [storeSignTarget, setStoreSignTarget] = useState<SkpDocument | null>(null);
+  const [storeSignFiles, setStoreSignFiles] = useState<SkpProofFile[]>([]);
+  const [storeSignRevResponse, setStoreSignRevResponse] = useState("");
+  const [uploadingStoreSign, setUploadingStoreSign] = useState(false);
+  const [submittingStoreSign, setSubmittingStoreSign] = useState(false);
   const [reportTarget, setReportTarget] = useState<{
     doc: SkpDocument;
     mode: "running" | "not_running";
@@ -681,7 +696,9 @@ export function SkpModule({
         { value: "Revisi dari TS", label: "Revisi dari TS" },
         { value: "HAS_REVISION", label: "Ada Riwayat Revisi" },
         { value: "Menunggu TTD TS", label: "Menunggu TTD TS" },
-        { value: "Sudah TTD", label: "Sudah TTD" },
+        { value: "Sudah TTD", label: "Sudah TTD TS (Tunggu TTD Toko)" },
+        { value: "Menunggu Review TTD Toko", label: "Menunggu Review TTD Toko" },
+        { value: "TTD Toko Disetujui", label: "TTD Toko Disetujui (Siap Lapor)" },
         { value: "Menunggu Verifikasi FC", label: "Menunggu Verifikasi FC" },
         { value: "RUNNING_ACTIVE", label: "Program Sedang Berjalan" },
         { value: "COMPLETED", label: "Program Sudah Selesai" },
@@ -696,6 +713,8 @@ export function SkpModule({
         { value: "Menunggu TTD TS", label: "Menunggu TTD TS" },
         { value: "Revisi dari TS", label: "Revisi dari TS" },
         { value: "Sudah TTD", label: "Sudah TTD" },
+        { value: "Menunggu Review TTD Toko", label: "Menunggu Review TTD Toko" },
+        { value: "TTD Toko Disetujui", label: "TTD Toko Disetujui" },
         { value: "Menunggu Verifikasi FC", label: "Menunggu Verifikasi FC" },
         { value: "RUNNING_ACTIVE", label: "Program Sedang Berjalan" },
         { value: "COMPLETED", label: "Program Sudah Selesai" },
@@ -706,7 +725,9 @@ export function SkpModule({
     if (account.role === "Salesman") {
       return [
         { value: "ALL", label: "Semua Status" },
-        { value: "Sudah TTD", label: "Sudah TTD (Siap Lapor)" },
+        { value: "Sudah TTD", label: "Sudah TTD TS (Upload TTD Toko)" },
+        { value: "Menunggu Review TTD Toko", label: "Menunggu Review TTD Toko" },
+        { value: "TTD Toko Disetujui", label: "TTD Toko Disetujui (Siap Lapor)" },
         { value: "Menunggu Verifikasi FC", label: "Menunggu Verifikasi FC" },
         { value: "RUNNING_ACTIVE", label: "Program Sedang Berjalan" },
         { value: "COMPLETED", label: "Program Sudah Selesai" },
@@ -1237,6 +1258,15 @@ export function SkpModule({
         }
         if (res.list) setSkpList(res.list);
         onToast(`SKP ${revisionModalTarget.doc.skpNumber} dikembalikan ke FC untuk revisi!`);
+      } else if (revisionModalTarget.direction === "fc_to_salesman_store_sign") {
+        const next = await reviewStoreSignedSkpAsFc(
+          revisionModalTarget.doc.id,
+          account,
+          false,
+          cleanNote
+        );
+        setSkpList(next);
+        onToast(`File SKP TTD Toko ${revisionModalTarget.doc.skpNumber} dikembalikan ke Salesman untuk revisi.`);
       } else {
         const next = await verifySkpExecutionAsFc(
           revisionModalTarget.doc.id,
@@ -1251,6 +1281,81 @@ export function SkpModule({
       setRevisionNoteInput("");
     } finally {
       setSubmittingRevision(false);
+    }
+  };
+
+  const openStoreSignModal = (doc: SkpDocument) => {
+    setStoreSignTarget(doc);
+    setStoreSignFiles(doc.storeSignedFiles ? [...doc.storeSignedFiles] : []);
+    setStoreSignRevResponse("");
+  };
+
+  const handleStoreSignFilePick = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const picked = Array.from(e.target.files || []);
+    if (!picked.length || !storeSignTarget) return;
+    setUploadingStoreSign(true);
+    try {
+      const added: SkpProofFile[] = [];
+      for (let i = 0; i < picked.length; i += 1) {
+        const file = picked[i];
+        const dataUrl = await fileToDataUrl(file, true);
+        const ext = file.name.split(".").pop() || "jpg";
+        const key = generateMediaKey(
+          "skp-store-signed",
+          `${storeSignTarget.skpNumber}_${i}`,
+          ext
+        );
+        const savedUrl = await saveMediaLocally(key, dataUrl, file.name);
+        const finalKey = savedUrl.startsWith("/api/media/") ? savedUrl : key;
+        added.push({
+          id: `store-sign-${Date.now()}-${i}`,
+          key: finalKey,
+          name: file.name,
+          dataUrl,
+          uploadedAt: new Date().toISOString(),
+        });
+      }
+      setStoreSignFiles((prev) => [...prev, ...added]);
+    } finally {
+      setUploadingStoreSign(false);
+      e.target.value = "";
+    }
+  };
+
+  const handleSubmitStoreSign = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!storeSignTarget) return;
+    if (storeSignFiles.length === 0) {
+      await appAlert({
+        tone: "warning",
+        title: "File SKP TTD Toko Wajib Diupload",
+        message: "Silakan upload minimal 1 file scan/foto/PDF SKP yang sudah ditandatangani pihak toko.",
+      });
+      return;
+    }
+    setSubmittingStoreSign(true);
+    try {
+      const res = await submitStoreSignedSkpAsSalesman(storeSignTarget.id, account, {
+        files: storeSignFiles,
+        revisionResponse: storeSignRevResponse,
+      });
+      if (!res.success) {
+        await appAlert({
+          tone: "warning",
+          title: "Belum Bisa Dikirim",
+          message: res.error || "Gagal mengirim file SKP TTD Toko.",
+        });
+        return;
+      }
+      if (res.list) setSkpList(res.list);
+      onToast(
+        `File SKP TTD Toko (${storeSignTarget.skpNumber}) terkirim ke FC untuk direview!`
+      );
+      setStoreSignTarget(null);
+      setStoreSignFiles([]);
+      setStoreSignRevResponse("");
+    } finally {
+      setSubmittingStoreSign(false);
     }
   };
 
@@ -1998,7 +2103,83 @@ export function SkpModule({
                           </button>
                         )}
 
+                        {/* Tahap 1 PIC Salesman setelah TS TTD: Upload File SKP yang sudah di-TTD Toko */}
                         {isSalesman && item.status === "Sudah TTD" && (
+                          <button
+                            type="button"
+                            className="btn-table-action primary"
+                            onClick={() => openStoreSignModal(item)}
+                            title="Upload file SKP yang sudah ditandatangani pihak toko untuk direview FC"
+                          >
+                            <Upload size={12} /> Upload TTD Toko
+                          </button>
+                        )}
+
+                        {/* Tahap 2: Menunggu Review FC atas File SKP TTD Toko */}
+                        {isSalesman && item.status === "Menunggu Review TTD Toko" && (
+                          <button
+                            type="button"
+                            className="btn-table-action amber"
+                            onClick={async () => {
+                              const ok = await appConfirm({
+                                tone: "warning",
+                                title: `Batalkan Kirim SKP TTD Toko (${item.skpNumber})?`,
+                                message: `File SKP TTD toko "${item.store}" akan ditarik dari antrean review FC agar Anda bisa mengganti/upload ulang.`,
+                                confirmLabel: "Ya, Batal Kirim",
+                              });
+                              if (!ok) return;
+                              const next = await cancelStoreSignedSkpSubmission(item.id, account);
+                              setSkpList(next);
+                              onToast(`Kiriman file SKP TTD Toko ${item.skpNumber} dibatalkan.`);
+                            }}
+                            title="Tarik kembali file SKP TTD Toko sebelum direview FC"
+                          >
+                            <RotateCcw size={12} /> Batal Kirim
+                          </button>
+                        )}
+
+                        {isFcOrAdmin && item.status === "Menunggu Review TTD Toko" && (
+                          <>
+                            <button
+                              type="button"
+                              className="btn-table-action green"
+                              onClick={async () => {
+                                const ok = await appConfirm({
+                                  tone: "info",
+                                  title: `Setujui File SKP TTD Toko (${item.skpNumber})?`,
+                                  message: `Setelah disetujui FC, Salesman (${item.salesman}) dapat melanjutkan pelaporan Program Jalan / Tidak Jalan untuk toko "${item.store}".`,
+                                  confirmLabel: "Ya, ACC TTD Toko",
+                                });
+                                if (!ok) return;
+                                const next = await reviewStoreSignedSkpAsFc(item.id, account, true);
+                                setSkpList(next);
+                                onToast(
+                                  `SKP TTD Toko ${item.skpNumber} disetujui FC! Salesman sekarang bisa lapor Jalan / Tidak Jalan.`
+                                );
+                              }}
+                              title="Setujui file SKP bertanda tangan toko agar lanjut ke pelaporan program"
+                            >
+                              <Check size={12} /> ACC TTD Toko
+                            </button>
+                            <button
+                              type="button"
+                              className="btn-table-action danger"
+                              onClick={() => {
+                                setRevisionModalTarget({
+                                  doc: item,
+                                  direction: "fc_to_salesman_store_sign",
+                                });
+                                setRevisionNoteInput("");
+                              }}
+                              title="Kembalikan file SKP TTD Toko ke Salesman untuk diperbaiki"
+                            >
+                              <RotateCcw size={12} /> Revisi TTD
+                            </button>
+                          </>
+                        )}
+
+                        {/* Tahap 3: Setelah FC ACC TTD Toko -> BARU Salesman bisa Lapor Jalan / Tidak Jalan */}
+                        {isSalesman && item.status === "TTD Toko Disetujui" && (
                           <>
                             <button
                               className="btn-table-action green"
@@ -2013,6 +2194,27 @@ export function SkpModule({
                               Tidak Jalan
                             </button>
                           </>
+                        )}
+
+                        {isFcOrAdmin && item.status === "TTD Toko Disetujui" && (
+                          <button
+                            type="button"
+                            className="btn-table-action amber"
+                            onClick={async () => {
+                              const ok = await appConfirm({
+                                tone: "warning",
+                                title: `Batalkan ACC TTD Toko (${item.skpNumber})?`,
+                                message: `Status akan dikembalikan ke Menunggu Review TTD Toko.`,
+                                confirmLabel: "Ya, Batal ACC",
+                              });
+                              if (!ok) return;
+                              const next = await cancelStoreSignedApprovalAsFc(item.id, account);
+                              setSkpList(next);
+                              onToast(`ACC TTD Toko ${item.skpNumber} dibatalkan.`);
+                            }}
+                          >
+                            <RotateCcw size={12} /> Batal ACC
+                          </button>
                         )}
 
                         {isSalesman && item.status === "Menunggu Verifikasi FC" && (
@@ -3194,6 +3396,109 @@ export function SkpModule({
                 )}
               </div>
 
+              {/* File SKP yang Sudah Ditandatangani Toko (Upload Salesman -> Review FC) */}
+              {detailTarget.storeSignedFiles && detailTarget.storeSignedFiles.length > 0 && (
+                <div
+                  className="skp-detail-section"
+                  style={{
+                    background: "#f8fbff",
+                    border: "1px solid #bfdbfe",
+                    borderRadius: 12,
+                    padding: "12px 14px",
+                  }}
+                >
+                  <div className="skp-detail-section-head" style={{ marginBottom: 8 }}>
+                    <span className="skp-detail-section-title">
+                      <FileText size={14} /> File SKP Sudah TTD Toko ({detailTarget.storeSignedFiles.length} file)
+                    </span>
+                    {detailTarget.storeSignedApprovedAt ? (
+                      <span className="skp-sku-count-pill" style={{ background: "#dcfce7", color: "#15803d" }}>
+                        Disetujui FC ({detailTarget.storeSignedApprovedBy || "FC"})
+                      </span>
+                    ) : (
+                      <span className="skp-sku-count-pill" style={{ background: "#fef3c7", color: "#b45309" }}>
+                        Menunggu Review FC
+                      </span>
+                    )}
+                  </div>
+                  <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                    {detailTarget.storeSignedFiles.map((f, idx) => (
+                      <div
+                        key={f.id || idx}
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: 8,
+                          padding: "7px 10px",
+                          background: "#ffffff",
+                          borderRadius: 8,
+                          border: "1px solid #e2e8f0",
+                        }}
+                      >
+                        <div style={{ minWidth: 0 }}>
+                          <strong style={{ fontSize: 12.5, display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                            {idx + 1}. {f.name}
+                          </strong>
+                          {f.uploadedAt && (
+                            <small className="muted-text">
+                              Diupload {new Date(f.uploadedAt).toLocaleString("id-ID")}
+                            </small>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          className="btn-table-action outline"
+                          onClick={async () => {
+                            const verified = await resolveVerifiedMediaUrl(f.key || f.dataUrl, f.name);
+                            const targetUrl = verified?.url || f.dataUrl || (await getMediaLocally(f.key));
+                            if (!targetUrl) {
+                              await appAlert({
+                                tone: "warning",
+                                title: "File Tidak Ditemukan",
+                                message: "File SKP TTD Toko tidak ditemukan di R2 maupun penyimpanan lokal.",
+                              });
+                              return;
+                            }
+                            window.open(targetUrl, "_blank", "noopener,noreferrer");
+                          }}
+                        >
+                          <ExternalLink size={12} /> Buka File
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                  {isFcOrAdmin && detailTarget.status === "Menunggu Review TTD Toko" && (
+                    <div style={{ display: "flex", gap: 8, marginTop: 10, justifyContent: "flex-end" }}>
+                      <button
+                        type="button"
+                        className="btn-table-action danger"
+                        onClick={() => {
+                          setRevisionModalTarget({
+                            doc: detailTarget,
+                            direction: "fc_to_salesman_store_sign",
+                          });
+                          setRevisionNoteInput("");
+                        }}
+                      >
+                        <RotateCcw size={12} /> Revisi TTD Toko
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-table-action green"
+                        onClick={async () => {
+                          const next = await reviewStoreSignedSkpAsFc(detailTarget.id, account, true);
+                          setSkpList(next);
+                          onToast(`File SKP TTD Toko ${detailTarget.skpNumber} disetujui FC!`);
+                        }}
+                      >
+                        <Check size={12} /> ACC TTD Toko
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* Alasan Tidak Jalan */}
               {detailTarget.notRunningReason && (
                 <div className="skp-detail-alert-box">
@@ -3609,54 +3914,30 @@ export function SkpModule({
         );
       })()}
 
-      {/* Modal TTD Digital TS */}
+      {/* Modal TTD Digital TS (Dengan opsi langsung Upload / Gambar TTD di modal!) */}
       {tsSignTarget && (
         <div className="modal-backdrop">
-          <div className="modal-card">
+          <div className="modal-card" style={{ maxWidth: 560 }}>
             <div className="modal-head">
               <h3>Tanda Tangan Digital TS</h3>
               <button className="close-btn" onClick={() => setTsSignTarget(null)}>
                 <X size={18} />
               </button>
             </div>
-            <p className="muted-text">
+            <p className="muted-text" style={{ marginBottom: 12 }}>
               Menandatangani SKP <strong>{tsSignTarget.skpNumber}</strong> untuk toko{" "}
               <strong>{tsSignTarget.store}</strong> atas nama <strong>{account.name}</strong>.
               Setelah ditandatangani, SKP otomatis terkirim ke akun Salesman (
-              {tsSignTarget.salesman}).
+              {tsSignTarget.salesman}) untuk dimintakan TTD Toko.
             </p>
-            {(() => {
-              const mySigUrl = findUserSignatureDataUrl({
-                userCode: account.code || account.username || account.id,
-                name: account.name,
-              });
-              return mySigUrl ? (
-                <div style={{ marginBottom: 12 }}>
-                  <small className="muted-text" style={{ display: "block", marginBottom: 5 }}>
-                    Preview Gambar TTD Anda (otomatis terpasang di PDF SKP):
-                  </small>
-                  <div className="org-sig-canvas-box" style={{ height: 74 }}>
-                    <img src={mySigUrl} alt={`TTD ${account.name}`} />
-                  </div>
-                </div>
-              ) : (
-                <div
-                  style={{
-                    padding: "8px 11px",
-                    borderRadius: 9,
-                    background: "#fffbeb",
-                    border: "1px solid #fcd34d",
-                    color: "#92400e",
-                    fontSize: 11.5,
-                    marginBottom: 12,
-                  }}
-                >
-                  Anda belum mengupload gambar TTD. Anda bisa upload gambar TTD kapan saja di menu{" "}
-                  <strong>Edit Data Diri Saya</strong> agar tanda tangan asli tampil di PDF SKP
-                  (saat ini memakai teks digital di bawah).
-                </div>
-              );
-            })()}
+
+            <InlineSignaturePicker
+              account={account}
+              label="Gambar Tanda Tangan TS (Otomatis Terpasang di PDF SKP)"
+              helperText="Anda bisa langsung Upload file TTD (PNG/JPG) atau Gambar TTD di bawah ini."
+              onToast={onToast}
+            />
+
             <div className="input-group">
               <label>Nama / Kode Tanda Tangan TS:</label>
               <input
@@ -3672,6 +3953,7 @@ export function SkpModule({
               <button
                 className="btn-primary-action"
                 onClick={async () => {
+                  await fetchUserSignatures();
                   const next = await signSkpAsTs(tsSignTarget.id, account, tsSignatureText);
                   setSkpList(next);
                   setTsSignTarget(null);
@@ -3684,6 +3966,173 @@ export function SkpModule({
           </div>
         </div>
       )}
+
+      {/* Modal Salesman Upload File SKP Sudah TTD Toko (Tahap sebelum Review FC & Lapor Jalan/Tidak Jalan) */}
+      {storeSignTarget && (() => {
+        const revHist = storeSignTarget.revisionHistory || [];
+        const lastRev = revHist[revHist.length - 1];
+        const isRespondingStoreRev = Boolean(
+          lastRev && lastRev.stage === "FC_TO_SALESMAN_STORE_SIGN"
+        );
+        return (
+          <div
+            className="modal-backdrop"
+            onClick={(e) => {
+              if (e.target === e.currentTarget && !submittingStoreSign) {
+                setStoreSignTarget(null);
+              }
+            }}
+          >
+            <div className="modal-card" style={{ maxWidth: 560 }}>
+              <div className="modal-head">
+                <div>
+                  <h3 style={{ margin: 0 }}>Upload File SKP Sudah TTD Toko</h3>
+                  <p className="muted-text" style={{ margin: "3px 0 0", fontSize: 12 }}>
+                    {storeSignTarget.skpNumber} • {storeSignTarget.store} ({storeSignTarget.city})
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="close-btn"
+                  disabled={submittingStoreSign}
+                  onClick={() => setStoreSignTarget(null)}
+                >
+                  <X size={18} />
+                </button>
+              </div>
+
+              <form onSubmit={handleSubmitStoreSign}>
+                <div
+                  style={{
+                    padding: "10px 12px",
+                    borderRadius: 10,
+                    background: "#eff6ff",
+                    border: "1px solid #bfdbfe",
+                    fontSize: 12,
+                    color: "#1e3a8a",
+                    marginBottom: 12,
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 10,
+                    flexWrap: "wrap",
+                  }}
+                >
+                  <span>
+                    Unduh PDF SKP bertanda tangan TS, mintakan <strong>TTD Toko</strong>, lalu upload
+                    hasilnya di sini untuk direview FC sebelum lapor Jalan / Tidak Jalan.
+                  </span>
+                  <button
+                    type="button"
+                    className="btn-table-action primary"
+                    onClick={() => {
+                      downloadSkpPdf(storeSignTarget);
+                      onToast(`PDF SKP ${storeSignTarget.skpNumber} (TTD TS) berhasil diunduh.`);
+                    }}
+                  >
+                    <Download size={12} /> Unduh PDF SKP
+                  </button>
+                </div>
+
+                {isRespondingStoreRev && lastRev && (
+                  <div
+                    style={{
+                      padding: "10px 12px",
+                      borderRadius: 10,
+                      background: "#fef2f2",
+                      border: "1px solid #fecaca",
+                      fontSize: 12,
+                      color: "#991b1b",
+                      marginBottom: 12,
+                    }}
+                  >
+                    <strong>Catatan Revisi dari FC ({lastRev.actorName}):</strong>
+                    <div style={{ marginTop: 4 }}>{lastRev.note}</div>
+                  </div>
+                )}
+
+                <div className="input-group">
+                  <label>Upload File SKP Bertanda Tangan Toko (Foto JPG/PNG atau PDF, bisa lebih dari 1):</label>
+                  <input
+                    type="file"
+                    accept="image/*,.pdf"
+                    multiple
+                    onChange={(e) => void handleStoreSignFilePick(e)}
+                  />
+                  {uploadingStoreSign && (
+                    <small className="muted-text">Mengunggah file ke server...</small>
+                  )}
+                </div>
+
+                {storeSignFiles.length > 0 && (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 6, marginBottom: 12 }}>
+                    {storeSignFiles.map((f, idx) => (
+                      <div
+                        key={f.id || idx}
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: 8,
+                          padding: "7px 10px",
+                          borderRadius: 8,
+                          border: "1px solid #e2e8f0",
+                          background: "#f8fafc",
+                        }}
+                      >
+                        <span style={{ fontSize: 12.5, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                          {idx + 1}. {f.name}
+                        </span>
+                        <button
+                          type="button"
+                          className="btn-table-action danger"
+                          onClick={() =>
+                            setStoreSignFiles((prev) => prev.filter((item) => item.id !== f.id))
+                          }
+                        >
+                          <Trash2 size={12} /> Hapus
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {isRespondingStoreRev && (
+                  <div className="input-group">
+                    <label>Tanggapan / Keterangan Revisi ke FC (Wajib):</label>
+                    <textarea
+                      rows={3}
+                      placeholder="Contoh: Sudah saya scan ulang file SKP TTD toko dengan jelas dan stempel toko terlihat."
+                      value={storeSignRevResponse}
+                      onChange={(e) => setStoreSignRevResponse(e.target.value)}
+                      required
+                    />
+                  </div>
+                )}
+
+                <div className="modal-foot">
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    disabled={submittingStoreSign}
+                    onClick={() => setStoreSignTarget(null)}
+                  >
+                    Batal
+                  </button>
+                  <button
+                    type="submit"
+                    className="btn-primary-action"
+                    disabled={submittingStoreSign || uploadingStoreSign || storeSignFiles.length === 0}
+                  >
+                    <Send size={14} />{" "}
+                    {submittingStoreSign ? "Mengirim..." : "Kirim ke FC untuk Review"}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Modal Catatan Revisi (TS -> FC atau FC -> Salesman) */}
       {revisionModalTarget && (
@@ -3701,6 +4150,8 @@ export function SkpModule({
                 <h3 style={{ margin: 0 }}>
                   {revisionModalTarget.direction === "ts_to_fc"
                     ? "Kirim Revisi SKP ke FC"
+                    : revisionModalTarget.direction === "fc_to_salesman_store_sign"
+                    ? "Kirim Revisi File SKP TTD Toko ke Salesman"
                     : "Kirim Revisi Laporan ke Salesman"}
                 </h3>
                 <p className="muted-text" style={{ margin: "3px 0 0", fontSize: 12 }}>
@@ -3721,6 +4172,8 @@ export function SkpModule({
               <div className="skp-revision-modal-info">
                 {revisionModalTarget.direction === "ts_to_fc"
                   ? "Dokumen SKP akan dikembalikan ke FC dengan status \"Revisi dari TS\". Catatan ini akan tersimpan permanen di Riwayat Revisi dokumen SKP."
+                  : revisionModalTarget.direction === "fc_to_salesman_store_sign"
+                  ? "File SKP bertanda tangan toko akan dikembalikan ke Salesman untuk diperbaiki dan diupload ulang sebelum bisa lanjut ke laporan Jalan / Tidak Jalan."
                   : "Laporan pelaksanaan akan dikembalikan ke Salesman agar diperbaiki dan dikirim ulang. Catatan ini akan tersimpan di Riwayat Revisi dokumen SKP."}
               </div>
 

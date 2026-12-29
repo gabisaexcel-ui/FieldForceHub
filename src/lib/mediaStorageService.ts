@@ -48,6 +48,18 @@ export function normalizeR2ObjectKey(rawKey?: string): string | null {
   return null;
 }
 
+export function isStoredInR2(rawKey?: string): boolean {
+  if (!rawKey) return false;
+  const trimmed = rawKey.trim();
+  if (trimmed.startsWith("/api/media/")) return true;
+  try {
+    const u = new URL(trimmed);
+    return u.pathname.startsWith("/api/media/");
+  } catch {
+    return false;
+  }
+}
+
 export function getR2MediaUrl(rawKey?: string, absolute = false): string | null {
   const objectKey = normalizeR2ObjectKey(rawKey);
   if (!objectKey) return null;
@@ -90,34 +102,141 @@ export async function uploadMediaToR2(
   const parsed = dataUrlToBlob(dataUrl);
   if (!parsed) return null;
 
-  try {
-    const headers: Record<string, string> = {
-      "Content-Type": parsed.contentType,
-    };
-    if (fileName) {
-      headers["X-File-Name"] = fileName.replace(/[^\x20-\x7E]/g, "_");
-    }
-
-    const res = await fetch(r2Url, {
-      method: "PUT",
-      headers,
-      body: parsed.blob,
-    });
-
-    if (!res.ok) {
-      console.warn(`Upload R2 gagal (${res.status}) untuk ${r2Url}`);
-      return null;
-    }
-
-    const json = (await res.json().catch(() => null)) as { ok?: boolean; url?: string } | null;
-    if (json?.ok && json.url) {
-      return json.url;
-    }
-    return r2Url;
-  } catch (err) {
-    console.warn("Gagal upload media ke Cloudflare R2, menggunakan fallback lokal:", err);
-    return null;
+  const headers: Record<string, string> = {
+    "Content-Type": parsed.contentType,
+  };
+  if (fileName) {
+    headers["X-File-Name"] = fileName.replace(/[^\x20-\x7E]/g, "_");
   }
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const res = await fetch(r2Url, {
+        method: "PUT",
+        headers,
+        body: parsed.blob,
+      });
+
+      if (!res.ok) {
+        console.warn(`Upload R2 gagal (${res.status}) untuk ${r2Url} (percobaan ${attempt + 1})`);
+        if (res.status >= 400 && res.status < 500) {
+          return null;
+        }
+        continue;
+      }
+
+      const json = (await res.json().catch(() => null)) as { ok?: boolean; url?: string } | null;
+      if (json?.ok && json.url) {
+        return json.url;
+      }
+      return r2Url;
+    } catch (err) {
+      console.warn("Gagal upload media ke Cloudflare R2:", err);
+    }
+  }
+  return null;
+}
+
+/**
+ * Mencari media secara lokal (memory / localStorage / IndexedDB) dengan mencocokkan
+ * key mentah maupun bentuk media://<objectKey> agar kompatibel lintas format key.
+ */
+async function readLocalMediaOnly(key: string): Promise<string | null> {
+  const candidates = new Set<string>([key]);
+  const objKey = normalizeR2ObjectKey(key);
+  if (objKey) {
+    candidates.add(`media://${objKey}`);
+    candidates.add(`/api/media/${objKey}`);
+  }
+
+  for (const cand of candidates) {
+    const cached = memoryMediaCache.get(cand);
+    if (cached?.dataUrl) return cached.dataUrl;
+  }
+
+  for (const cand of candidates) {
+    try {
+      const raw = localStorage.getItem(`ff_media:${cand}`);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed?.dataUrl) {
+          memoryMediaCache.set(cand, parsed);
+          return parsed.dataUrl;
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  try {
+    const db = await openMediaDB();
+    for (const cand of candidates) {
+      const res = await new Promise<{ key: string; dataUrl: string; fileName?: string } | undefined>(
+        (resolve, reject) => {
+          const tx = db.transaction(STORE_NAME, "readonly");
+          const store = tx.objectStore(STORE_NAME);
+          const req = store.get(cand);
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => reject(req.error);
+        }
+      );
+      if (res?.dataUrl) {
+        memoryMediaCache.set(cand, { dataUrl: res.dataUrl, fileName: res.fileName });
+        return res.dataUrl;
+      }
+    }
+  } catch (err) {
+    console.warn("Gagal membaca media dari IndexedDB:", err);
+  }
+
+  return null;
+}
+
+/**
+ * Memastikan file benar-benar dapat dibuka (cek R2 via HEAD; jika 404 cek cache lokal &
+ * auto-migrate upload ke R2 jika ketemu). Mengembalikan URL yang aman dibuka atau null jika tidak ditemukan.
+ */
+export async function resolveVerifiedMediaUrl(
+  rawKey?: string,
+  fileName?: string
+): Promise<{ url: string; source: "r2" | "local" | "direct" } | null> {
+  if (!rawKey) return null;
+  const trimmed = rawKey.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith("data:") || trimmed.startsWith("blob:")) {
+    return { url: trimmed, source: "direct" };
+  }
+
+  const r2Url = getR2MediaUrl(trimmed, false);
+  if (r2Url && typeof fetch !== "undefined") {
+    try {
+      const headRes = await fetch(r2Url, { method: "HEAD" });
+      if (headRes.ok) {
+        return { url: r2Url, source: "r2" };
+      }
+    } catch {
+      // fallback to local check
+    }
+  }
+
+  const localDataUrl = await readLocalMediaOnly(trimmed);
+  if (localDataUrl) {
+    // Auto-migrate ke R2 di background jika file sebelumnya hanya tersimpan lokal
+    if (r2Url) {
+      void uploadMediaToR2(trimmed, localDataUrl, fileName);
+    }
+    return { url: localDataUrl, source: "local" };
+  }
+
+  if (
+    (trimmed.startsWith("http://") || trimmed.startsWith("https://")) &&
+    !isStoredInR2(trimmed)
+  ) {
+    return { url: trimmed, source: "direct" };
+  }
+
+  return null;
 }
 
 export async function deleteMediaFromR2(rawKey: string): Promise<void> {
@@ -184,6 +303,22 @@ export async function saveMediaLocally(
   const uploadedR2Url = await uploadMediaToR2(key, dataUrl, fileName);
   if (uploadedR2Url) {
     memoryMediaCache.set(uploadedR2Url, { dataUrl, fileName });
+    try {
+      const db = await openMediaDB();
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, "readwrite");
+        const req = tx.objectStore(STORE_NAME).put({
+          key: uploadedR2Url,
+          dataUrl,
+          fileName: fileName || uploadedR2Url,
+          savedAt: new Date().toISOString(),
+        });
+        req.onsuccess = () => resolve();
+        req.onerror = () => reject(req.error);
+      });
+    } catch {
+      // ignore secondary local index error
+    }
     return uploadedR2Url;
   }
 
@@ -192,49 +327,22 @@ export async function saveMediaLocally(
 
 export async function getMediaLocally(key?: string): Promise<string | null> {
   if (!key) return null;
-  if (
-    key.startsWith("data:") ||
-    key.startsWith("http://") ||
-    key.startsWith("https://") ||
-    key.startsWith("blob:") ||
-    key.startsWith("/api/media/")
-  ) {
+  if (key.startsWith("data:") || key.startsWith("blob:")) {
     return key;
   }
 
-  const cached = memoryMediaCache.get(key);
-  if (cached?.dataUrl) return cached.dataUrl;
-
-  try {
-    const raw = localStorage.getItem(`ff_media:${key}`);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (parsed?.dataUrl) {
-        memoryMediaCache.set(key, parsed);
-        return parsed.dataUrl;
-      }
-    }
-  } catch {
-    // ignore
+  // Untuk URL R2 atau key media://, cek cache lokal dulu jika ada agar cepat & tetap jalan walau file belum di R2
+  const localHit = await readLocalMediaOnly(key);
+  if (localHit) {
+    return localHit;
   }
 
-  try {
-    const db = await openMediaDB();
-    const res = await new Promise<{ key: string; dataUrl: string; fileName?: string } | undefined>(
-      (resolve, reject) => {
-        const tx = db.transaction(STORE_NAME, "readonly");
-        const store = tx.objectStore(STORE_NAME);
-        const req = store.get(key);
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => reject(req.error);
-      }
-    );
-    if (res?.dataUrl) {
-      memoryMediaCache.set(key, { dataUrl: res.dataUrl, fileName: res.fileName });
-      return res.dataUrl;
-    }
-  } catch (err) {
-    console.warn("Gagal membaca media dari IndexedDB:", err);
+  if (
+    key.startsWith("http://") ||
+    key.startsWith("https://") ||
+    key.startsWith("/api/media/")
+  ) {
+    return key;
   }
 
   // Fallback lintas device/browser: ambil langsung dari Cloudflare R2 via Worker

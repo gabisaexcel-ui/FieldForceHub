@@ -58,10 +58,12 @@ import {
   exportExpensesExcel,
 } from "../../lib/exportService";
 import {
+  dataUrlToBlob,
   fileToDataUrl,
   generateMediaKey,
   getMediaLocally,
   getR2MediaUrl,
+  resolveVerifiedMediaUrl,
   saveMediaLocally,
 } from "../../lib/mediaStorageService";
 import {
@@ -911,6 +913,20 @@ export function ExpensesModule({
     ).sort();
   }, [roleScopedClaims, activeMonthKey, currentMonthKey]);
 
+  const warnIfR2Fallback = async (savedUrl: string, label: string) => {
+    const isLocalHost =
+      typeof window !== "undefined" &&
+      (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1");
+    if (!isLocalHost && !savedUrl.startsWith("/api/media/")) {
+      await appAlert({
+        tone: "warning",
+        title: `Upload ${label} ke Server Gagal`,
+        message:
+          "File sementara hanya tersimpan di browser ini dan belum berhasil masuk ke Cloudflare R2. Silakan coba pilih ulang file atau periksa koneksi internet Anda agar file bisa dibuka dari perangkat lain.",
+      });
+    }
+  };
+
   const handleReceiptPick = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -918,6 +934,7 @@ export function ExpensesModule({
     const ext = file.name.split(".").pop() || "jpg";
     const key = generateMediaKey("expense-receipts", account.code || "user", ext);
     const savedUrl = await saveMediaLocally(key, dataUrl, file.name);
+    await warnIfR2Fallback(savedUrl, "Foto Nota");
     const finalKey = savedUrl.startsWith("/api/media/") ? savedUrl : key;
     setReceiptFile({ key: finalKey, name: file.name, preview: dataUrl });
   };
@@ -929,6 +946,7 @@ export function ExpensesModule({
     const ext = file.name.split(".").pop() || "jpg";
     const key = generateMediaKey("transfer-proof", "FC", ext);
     const savedUrl = await saveMediaLocally(key, dataUrl, file.name);
+    await warnIfR2Fallback(savedUrl, "Bukti Transfer");
     const finalKey = savedUrl.startsWith("/api/media/") ? savedUrl : key;
     setTfFile({ key: finalKey, name: file.name, preview: dataUrl });
   };
@@ -940,6 +958,7 @@ export function ExpensesModule({
     const ext = file.name.split(".").pop() || "jpg";
     const key = generateMediaKey("refund-proof", account.code || "user", ext);
     const savedUrl = await saveMediaLocally(key, dataUrl, file.name);
+    await warnIfR2Fallback(savedUrl, "Bukti Refund");
     const finalKey = savedUrl.startsWith("/api/media/") ? savedUrl : key;
     setUploadRefundFile({ key: finalKey, name: file.name, preview: dataUrl });
   };
@@ -1139,12 +1158,41 @@ export function ExpensesModule({
       onToast(`Bukti tercatat: ${fallbackName || "Tidak ada file"}`);
       return;
     }
-    const url = await getMediaLocally(key);
-    if (!url) {
-      onToast(`Nama file: ${fallbackName || key}`);
+    const verified = await resolveVerifiedMediaUrl(key, fallbackName);
+    if (!verified) {
+      await appAlert({
+        tone: "warning",
+        title: "File Nota Tidak Ditemukan di Server R2",
+        message:
+          "File nota ini sebelumnya tersimpan secara lokal (belum terunggah ke Cloudflare R2) sehingga tidak tersedia di perangkat ini. Silakan edit nota dan upload ulang file notanya agar tersimpan di R2.",
+      });
       return;
     }
-    setPreviewImg({ title, url, name: fallbackName || key, claim });
+    setPreviewImg({ title, url: verified.url, name: fallbackName || key, claim });
+  };
+
+  const handleOpenMediaNewTab = async (key?: string, fallbackName?: string) => {
+    if (!key) return;
+    const verified = await resolveVerifiedMediaUrl(key, fallbackName);
+    if (!verified) {
+      await appAlert({
+        tone: "warning",
+        title: "File Nota Tidak Ditemukan di Server R2",
+        message:
+          "File nota ini belum tersimpan di Cloudflare R2 (kemungkinan data lama saat testing lokal). Silakan edit nota dan upload ulang file notanya agar link R2 dapat dibuka dari semua perangkat.",
+      });
+      return;
+    }
+    if (verified.url.startsWith("data:")) {
+      const parsed = dataUrlToBlob(verified.url);
+      if (parsed) {
+        const blobUrl = URL.createObjectURL(parsed.blob);
+        window.open(blobUrl, "_blank", "noopener,noreferrer");
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+        return;
+      }
+    }
+    window.open(verified.url, "_blank", "noopener,noreferrer");
   };
 
   const processIds = useMemo(
@@ -3753,16 +3801,20 @@ export function ExpensesModule({
                                       >
                                         <Eye size={12} /> Link Nota ({item.id})
                                       </button>
-                                      {r2Abs && (
-                                        <a
-                                          href={r2Abs}
-                                          target="_blank"
-                                          rel="noopener noreferrer"
+                                      {(r2Abs || item.receiptKey) && (
+                                        <button
+                                          type="button"
                                           className="btn-table-action outline"
                                           title="Buka link nota di tab baru"
+                                          onClick={() =>
+                                            void handleOpenMediaNewTab(
+                                              item.receiptKey,
+                                              item.receiptName || item.receiptPhoto
+                                            )
+                                          }
                                         >
                                           <ExternalLink size={12} /> Tab Baru
-                                        </a>
+                                        </button>
                                       )}
                                       {(item.transferProofKey || item.transferProof) && (
                                         <button

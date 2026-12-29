@@ -177,6 +177,9 @@ function parseSkpMeta(raw?: string | null): {
   tsReviewClaimedAt?: string;
   tsSignedByCode?: string;
   tsSignedByName?: string;
+  storeSignedAt?: string;
+  storeSignedApprovedAt?: string;
+  storeSignedApprovedBy?: string;
 } {
   if (!raw || typeof raw !== "string") {
     return { revisionHistory: [], claimDeadlineDays: undefined };
@@ -213,6 +216,11 @@ function parseSkpMeta(raw?: string | null): {
           typeof parsed.tsReviewClaimedAt === "string" ? parsed.tsReviewClaimedAt : undefined,
         tsSignedByCode: typeof parsed.tsSignedByCode === "string" ? parsed.tsSignedByCode : undefined,
         tsSignedByName: typeof parsed.tsSignedByName === "string" ? parsed.tsSignedByName : undefined,
+        storeSignedAt: typeof parsed.storeSignedAt === "string" ? parsed.storeSignedAt : undefined,
+        storeSignedApprovedAt:
+          typeof parsed.storeSignedApprovedAt === "string" ? parsed.storeSignedApprovedAt : undefined,
+        storeSignedApprovedBy:
+          typeof parsed.storeSignedApprovedBy === "string" ? parsed.storeSignedApprovedBy : undefined,
       };
     }
   } catch {
@@ -226,6 +234,9 @@ function parseSkpMeta(raw?: string | null): {
     tsReviewClaimedAt: undefined,
     tsSignedByCode: undefined,
     tsSignedByName: undefined,
+    storeSignedAt: undefined,
+    storeSignedApprovedAt: undefined,
+    storeSignedApprovedBy: undefined,
   };
 }
 
@@ -237,6 +248,9 @@ function serializeSkpMeta(doc: {
   tsReviewClaimedAt?: string;
   tsSignedByCode?: string;
   tsSignedByName?: string;
+  storeSignedAt?: string;
+  storeSignedApprovedAt?: string;
+  storeSignedApprovedBy?: string;
 }): string | null {
   const hasRev = Boolean(doc.revisionHistory && doc.revisionHistory.length > 0);
   const hasExplicitDeadline = doc.claimDeadlineDays !== undefined;
@@ -245,7 +259,10 @@ function serializeSkpMeta(doc: {
       doc.tsReviewerName ||
       doc.tsReviewClaimedAt ||
       doc.tsSignedByCode ||
-      doc.tsSignedByName
+      doc.tsSignedByName ||
+      doc.storeSignedAt ||
+      doc.storeSignedApprovedAt ||
+      doc.storeSignedApprovedBy
   );
   if (!hasRev && !hasExplicitDeadline && !hasTsMeta) return null;
   const payload: Record<string, any> = {};
@@ -260,6 +277,9 @@ function serializeSkpMeta(doc: {
   if (doc.tsReviewClaimedAt) payload.tsReviewClaimedAt = doc.tsReviewClaimedAt;
   if (doc.tsSignedByCode) payload.tsSignedByCode = doc.tsSignedByCode;
   if (doc.tsSignedByName) payload.tsSignedByName = doc.tsSignedByName;
+  if (doc.storeSignedAt) payload.storeSignedAt = doc.storeSignedAt;
+  if (doc.storeSignedApprovedAt) payload.storeSignedApprovedAt = doc.storeSignedApprovedAt;
+  if (doc.storeSignedApprovedBy) payload.storeSignedApprovedBy = doc.storeSignedApprovedBy;
   return JSON.stringify(payload);
 }
 
@@ -363,16 +383,32 @@ function parseProofFields(rawProof?: string | null, rawPath?: string | null): {
   signedProofDataUrl?: string;
   signedProofFiles: SkpProofFile[];
   archivedProofFiles: SkpProofFile[];
+  storeSignedFiles: SkpProofFile[];
+  storeSignedArchivedFiles: SkpProofFile[];
 } {
-  if (!rawProof) return { signedProofFiles: [], archivedProofFiles: [] };
+  if (!rawProof) {
+    return {
+      signedProofFiles: [],
+      archivedProofFiles: [],
+      storeSignedFiles: [],
+      storeSignedArchivedFiles: [],
+    };
+  }
   const str = String(rawProof).trim();
-  if (!str) return { signedProofFiles: [], archivedProofFiles: [] };
+  if (!str) {
+    return {
+      signedProofFiles: [],
+      archivedProofFiles: [],
+      storeSignedFiles: [],
+      storeSignedArchivedFiles: [],
+    };
+  }
 
   if (str.startsWith("{") || str.startsWith("[")) {
     try {
       const parsed = JSON.parse(str);
-      // Format baru multi-file: { version: 2, files: [...], archivedFiles?: [...] }
-      if (parsed && Array.isArray(parsed.files)) {
+      // Format multi-file v2: { version: 2, files: [...], archivedFiles?: [...], storeSignedFiles?: [...], storeSignedArchivedFiles?: [...] }
+      if (parsed && (Array.isArray(parsed.files) || Array.isArray(parsed.storeSignedFiles))) {
         const mapArr = (arr: any[]): SkpProofFile[] =>
           arr
             .filter((f: any) => f && (f.key || f.dataUrl))
@@ -388,9 +424,15 @@ function parseProofFields(rawProof?: string | null, rawPath?: string | null): {
                   : undefined),
               uploadedAt: f.uploadedAt || undefined,
             }));
-        const files = mapArr(parsed.files);
+        const files = Array.isArray(parsed.files) ? mapArr(parsed.files) : [];
         const archivedFiles = Array.isArray(parsed.archivedFiles)
           ? mapArr(parsed.archivedFiles)
+          : [];
+        const storeSignedFiles = Array.isArray(parsed.storeSignedFiles)
+          ? mapArr(parsed.storeSignedFiles)
+          : [];
+        const storeSignedArchivedFiles = Array.isArray(parsed.storeSignedArchivedFiles)
+          ? mapArr(parsed.storeSignedArchivedFiles)
           : [];
         const first = files[0];
         return {
@@ -399,6 +441,8 @@ function parseProofFields(rawProof?: string | null, rawPath?: string | null): {
           signedProofDataUrl: first?.dataUrl,
           signedProofFiles: files,
           archivedProofFiles: archivedFiles,
+          storeSignedFiles,
+          storeSignedArchivedFiles,
         };
       }
       // Format objek single-file lama
@@ -415,6 +459,8 @@ function parseProofFields(rawProof?: string | null, rawPath?: string | null): {
           signedProofDataUrl: single.dataUrl,
           signedProofFiles: [single],
           archivedProofFiles: [],
+          storeSignedFiles: [],
+          storeSignedArchivedFiles: [],
         };
       }
     } catch {
@@ -444,6 +490,8 @@ function parseProofFields(rawProof?: string | null, rawPath?: string | null): {
     signedProofDataUrl: single.dataUrl,
     signedProofFiles: [single],
     archivedProofFiles: [],
+    storeSignedFiles: [],
+    storeSignedArchivedFiles: [],
   };
 }
 
@@ -453,13 +501,20 @@ function serializeProofPayload(doc: SkpDocument): {
 } {
   const files = normalizeDocFiles(doc);
   const archived = doc.archivedProofFiles || [];
+  const storeSigned = doc.storeSignedFiles || [];
+  const storeSignedArchived = doc.storeSignedArchivedFiles || [];
 
-  if (files.length === 0 && archived.length === 0) {
+  if (
+    files.length === 0 &&
+    archived.length === 0 &&
+    storeSigned.length === 0 &&
+    storeSignedArchived.length === 0
+  ) {
     return { signed_skp_proof: null, signed_document_path: null };
   }
 
   // Batasi total payload dataUrl agar aman disimpan di kolom text Supabase
-  // Prioritaskan file aktif (terbaru), lalu file arsip (sebelum revisi)
+  // Prioritaskan file aktif (terbaru) & SKP TTD Toko, lalu file arsip
   let runningBytes = 0;
   const MAX_TOTAL_BYTES = 9_500_000;
   const packList = (list: SkpProofFile[]) =>
@@ -479,20 +534,25 @@ function serializeProofPayload(doc: SkpDocument): {
     });
 
   const serializedFiles = packList(files);
+  const serializedStoreSigned = packList(storeSigned);
   const serializedArchive = packList(archived);
+  const serializedStoreSignedArchive = packList(storeSignedArchived);
 
+  const primaryList = files.length > 0 ? files : storeSigned;
   const summaryPath =
-    files.length === 0
+    primaryList.length === 0
       ? null
-      : files.length === 1
-      ? files[0].name
-      : `${files.length} file: ${files.map((f) => f.name).join(", ")}`.slice(0, 240);
+      : primaryList.length === 1
+      ? primaryList[0].name
+      : `${primaryList.length} file: ${primaryList.map((f) => f.name).join(", ")}`.slice(0, 240);
 
   return {
     signed_skp_proof: JSON.stringify({
       version: 2,
       files: serializedFiles,
       archivedFiles: serializedArchive,
+      storeSignedFiles: serializedStoreSigned,
+      storeSignedArchivedFiles: serializedStoreSignedArchive,
     }),
     signed_document_path: summaryPath,
   };
@@ -545,6 +605,11 @@ export async function fetchSkpDocuments(): Promise<SkpDocument[]> {
             signedProofDataUrl: proof.signedProofDataUrl,
             signedProofFiles: proof.signedProofFiles,
             archivedProofFiles: proof.archivedProofFiles,
+            storeSignedFiles: proof.storeSignedFiles,
+            storeSignedArchivedFiles: proof.storeSignedArchivedFiles,
+            storeSignedAt: meta.storeSignedAt,
+            storeSignedApprovedAt: meta.storeSignedApprovedAt,
+            storeSignedApprovedBy: meta.storeSignedApprovedBy,
             fcVerified: Boolean(d.fc_verified),
             revisionHistory: meta.revisionHistory,
             createdAt: d.created_at,
@@ -1237,6 +1302,240 @@ export async function cancelTsSignature(
   return next;
 }
 
+export async function submitStoreSignedSkpAsSalesman(
+  id: string,
+  actor: DemoAccount,
+  payload: {
+    files: SkpProofFile[];
+    revisionResponse?: string;
+  }
+): Promise<{ success: boolean; list?: SkpDocument[]; error?: string }> {
+  if (!payload.files || payload.files.length === 0) {
+    return {
+      success: false,
+      error: "Minimal 1 file SKP yang sudah ditandatangani toko wajib diupload!",
+    };
+  }
+  const current = await fetchSkpDocuments();
+  let target: SkpDocument | undefined;
+  let missingRevResponse = false;
+
+  const next = current.map((d) => {
+    if (d.id !== id) return d;
+    const prevHistory = d.revisionHistory || [];
+    const lastRev = prevHistory[prevHistory.length - 1];
+    const isRespondingToRevision = Boolean(
+      lastRev && lastRev.stage === "FC_TO_SALESMAN_STORE_SIGN"
+    );
+
+    if (isRespondingToRevision && !payload.revisionResponse?.trim()) {
+      missingRevResponse = true;
+      return d;
+    }
+
+    const previousStoreFiles = d.storeSignedFiles || [];
+    const nextArchived =
+      previousStoreFiles.length > 0
+        ? mergeArchivedFiles(d.storeSignedArchivedFiles, previousStoreFiles)
+        : d.storeSignedArchivedFiles || [];
+    const nextHistory = [...prevHistory];
+
+    if (isRespondingToRevision) {
+      nextHistory.push({
+        id: `rev-${Date.now()}`,
+        at: new Date().toISOString(),
+        actorName: actor.name,
+        actorRole: actor.role,
+        stage: "SALESMAN_RESUBMIT_STORE_SIGN",
+        stageLabel: "Kirim Ulang SKP TTD Toko (Salesman)",
+        note: `${payload.revisionResponse!.trim()} (${payload.files.length} file: ${payload.files
+          .map((f) => f.name)
+          .join(", ")})`,
+        fromStatus: d.status,
+        toStatus: "Menunggu Review TTD Toko",
+        beforeFiles: previousStoreFiles.map((f) => ({ id: f.id, key: f.key, name: f.name })),
+        afterFiles: payload.files.map((f) => ({ id: f.id, key: f.key, name: f.name })),
+      });
+    }
+
+    target = {
+      ...d,
+      status: "Menunggu Review TTD Toko",
+      storeSignedFiles: payload.files,
+      storeSignedArchivedFiles: nextArchived,
+      storeSignedAt: new Date().toISOString(),
+      revisionHistory: nextHistory,
+    };
+    return target;
+  });
+
+  if (missingRevResponse) {
+    return {
+      success: false,
+      error: "Tanggapan / keterangan revisi untuk FC wajib diisi sebelum mengirim ulang.",
+    };
+  }
+
+  saveSkpListCache(next);
+  if (target) {
+    await persistSkpUpdate(target);
+    pushNotification({
+      targetRole: "FC",
+      title: `Upload SKP TTD Toko dari Salesman (${target.skpNumber})`,
+      body: `${actor.name} mengupload file SKP bertanda tangan toko ${target.store} (${target.city}). Menunggu review FC sebelum pelaksanaan program.`,
+      moduleKey: "skp",
+    });
+    logAudit({
+      actorName: actor.name,
+      actorRole: actor.role,
+      action: "UPLOAD_SKP_STORE_SIGNED",
+      module: "SKP Otomatis",
+      detail: `${target.skpNumber} (${target.store}) -> Menunggu Review TTD Toko (${payload.files.length} file)`,
+    });
+  }
+  notifyChange();
+  return { success: true, list: next };
+}
+
+export async function cancelStoreSignedSkpSubmission(
+  id: string,
+  actor: DemoAccount
+): Promise<SkpDocument[]> {
+  const current = await fetchSkpDocuments();
+  let target: SkpDocument | undefined;
+  const next = current.map((d) => {
+    if (d.id !== id) return d;
+    if (d.status !== "Menunggu Review TTD Toko") return d;
+    target = {
+      ...d,
+      status: "Sudah TTD",
+    };
+    return target;
+  });
+  saveSkpListCache(next);
+  if (target) {
+    await persistSkpUpdate(target);
+    pushNotification({
+      targetRole: "FC",
+      title: `Upload SKP TTD Toko Dibatalkan Salesman (${target.skpNumber})`,
+      body: `${actor.name} menarik kembali kiriman file SKP TTD toko ${target.store} sebelum direview FC.`,
+      moduleKey: "skp",
+    });
+    logAudit({
+      actorName: actor.name,
+      actorRole: actor.role,
+      action: "CANCEL_SKP_STORE_SIGNED",
+      module: "SKP Otomatis",
+      detail: `${target.skpNumber} batal kirim SKP TTD Toko -> Sudah TTD`,
+    });
+  }
+  notifyChange();
+  return next;
+}
+
+export async function reviewStoreSignedSkpAsFc(
+  id: string,
+  actor: DemoAccount,
+  approved: boolean,
+  revisionNote?: string
+): Promise<SkpDocument[]> {
+  const current = await fetchSkpDocuments();
+  let target: SkpDocument | undefined;
+  const next = current.map((d) => {
+    if (d.id !== id) return d;
+    const finalStatus: SkpStatus = approved ? "TTD Toko Disetujui" : "Sudah TTD";
+    const nextHistory = [...(d.revisionHistory || [])];
+    const reviewedFiles = d.storeSignedFiles || [];
+    if (!approved) {
+      nextHistory.push({
+        id: `rev-${Date.now()}`,
+        at: new Date().toISOString(),
+        actorName: actor.name,
+        actorRole: actor.role,
+        stage: "FC_TO_SALESMAN_STORE_SIGN",
+        stageLabel: "Revisi SKP TTD Toko (FC -> Salesman)",
+        note:
+          revisionNote?.trim() ||
+          "File SKP bertanda tangan toko perlu diperbaiki / diupload ulang.",
+        fromStatus: d.status,
+        toStatus: finalStatus,
+        beforeFiles: reviewedFiles.map((f) => ({ id: f.id, key: f.key, name: f.name })),
+      });
+    }
+    const nextArchived = !approved
+      ? mergeArchivedFiles(d.storeSignedArchivedFiles, reviewedFiles)
+      : d.storeSignedArchivedFiles;
+    target = {
+      ...d,
+      status: finalStatus,
+      storeSignedApprovedAt: approved ? new Date().toISOString() : undefined,
+      storeSignedApprovedBy: approved ? actor.name : undefined,
+      storeSignedArchivedFiles: nextArchived,
+      revisionHistory: nextHistory,
+    };
+    return target;
+  });
+
+  saveSkpListCache(next);
+  if (target) {
+    await persistSkpUpdate(target);
+    pushNotification({
+      targetRole: "Salesman",
+      targetUserCode: target.salesmanCode,
+      title: approved
+        ? `SKP TTD Toko Disetujui FC (${target.skpNumber})`
+        : `Revisi SKP TTD Toko dari FC (${target.skpNumber})`,
+      body: approved
+        ? `File SKP TTD toko ${target.store} telah disetujui FC (${actor.name}). Anda sekarang dapat melaporkan Program Jalan / Tidak Jalan.`
+        : `FC (${actor.name}) meminta revisi file SKP TTD toko ${target.store}: "${
+            revisionNote?.trim() || "Mohon cek ulang scan/foto TTD toko."
+          }"`,
+      moduleKey: "skp",
+    });
+    logAudit({
+      actorName: actor.name,
+      actorRole: actor.role,
+      action: approved ? "APPROVE_SKP_STORE_SIGNED_FC" : "REVISE_SKP_STORE_SIGNED_FC",
+      module: "SKP Otomatis",
+      detail: `${target.skpNumber} -> ${target.status}${revisionNote ? ` (${revisionNote})` : ""}`,
+    });
+  }
+  notifyChange();
+  return next;
+}
+
+export async function cancelStoreSignedApprovalAsFc(
+  id: string,
+  actor: DemoAccount
+): Promise<SkpDocument[]> {
+  const current = await fetchSkpDocuments();
+  let target: SkpDocument | undefined;
+  const next = current.map((d) => {
+    if (d.id !== id) return d;
+    if (d.status !== "TTD Toko Disetujui") return d;
+    target = {
+      ...d,
+      status: "Menunggu Review TTD Toko",
+      storeSignedApprovedAt: undefined,
+      storeSignedApprovedBy: undefined,
+    };
+    return target;
+  });
+  saveSkpListCache(next);
+  if (target) {
+    await persistSkpUpdate(target);
+    logAudit({
+      actorName: actor.name,
+      actorRole: actor.role,
+      action: "CANCEL_APPROVE_SKP_STORE_SIGNED_FC",
+      module: "SKP Otomatis",
+      detail: `${target.skpNumber} batal ACC TTD Toko -> Menunggu Review TTD Toko`,
+    });
+  }
+  notifyChange();
+  return next;
+}
+
 export async function cancelSalesmanSkpReport(
   id: string,
   actor: DemoAccount
@@ -1246,6 +1545,7 @@ export async function cancelSalesmanSkpReport(
   const next = current.map((d) => {
     if (d.id !== id) return d;
     if (d.status !== "Menunggu Verifikasi FC") return d;
+    const revertStatus: SkpStatus = d.storeSignedApprovedAt ? "TTD Toko Disetujui" : "Sudah TTD";
     const entry: SkpRevisionEntry = {
       id: `rev-${Date.now()}`,
       at: new Date().toISOString(),
@@ -1255,11 +1555,11 @@ export async function cancelSalesmanSkpReport(
       stageLabel: "Salesman Batalkan Kirim Laporan",
       note: "Laporan pelaksanaan program (Jalan/Tidak Jalan) ditarik kembali oleh Salesman sebelum diverifikasi FC.",
       fromStatus: d.status,
-      toStatus: "Sudah TTD",
+      toStatus: revertStatus,
     };
     target = {
       ...d,
-      status: "Sudah TTD",
+      status: revertStatus,
       notRunningReason: undefined,
       revisionHistory: [...(d.revisionHistory || []), entry],
     };
@@ -1271,7 +1571,7 @@ export async function cancelSalesmanSkpReport(
     pushNotification({
       targetRole: "FC",
       title: `Laporan SKP Dibatalkan Salesman (${target.skpNumber})`,
-      body: `Salesman (${actor.name}) membatalkan pengiriman laporan program toko ${target.store} (${target.city}). Status kembali ke Sudah TTD.`,
+      body: `Salesman (${actor.name}) membatalkan pengiriman laporan program toko ${target.store} (${target.city}). Status kembali ke ${target.status}.`,
       moduleKey: "skp",
     });
     logAudit({
@@ -1279,7 +1579,7 @@ export async function cancelSalesmanSkpReport(
       actorRole: actor.role,
       action: "CANCEL_SALESMAN_SKP_REPORT",
       module: "SKP Otomatis",
-      detail: `${target.skpNumber} laporan ditarik kembali oleh Salesman -> Sudah TTD`,
+      detail: `${target.skpNumber} laporan ditarik kembali oleh Salesman -> ${target.status}`,
     });
   }
   notifyChange();
@@ -1521,8 +1821,9 @@ export async function verifySkpExecutionAsFc(
   let target: SkpDocument | undefined;
   const next = current.map((d) => {
     if (d.id !== id) return d;
+    const revertOnRevise: SkpStatus = d.storeSignedApprovedAt ? "TTD Toko Disetujui" : "Sudah TTD";
     const finalStatus: SkpStatus = !approved
-      ? "Sudah TTD"
+      ? revertOnRevise
       : d.notRunningReason
       ? "Program Tidak Jalan"
       : "Program Jalan";

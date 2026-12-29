@@ -68,8 +68,13 @@ import type {
   WeeklyOffSchedule,
 } from "../../types";
 import { appConfirm } from "../AppDialog";
+import { InlineSignaturePicker } from "../InlineSignaturePicker";
 import { SearchableSelect } from "../SearchableSelect";
 import { StatusBadge } from "../StatusBadge";
+import {
+  fetchUserSignatures,
+  findUserSignatureDataUrl,
+} from "../../lib/orgConfigService";
 
 const DAY_NAMES_ID = ["Minggu", "Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu"];
 const MONTH_SHORT_ID = [
@@ -146,6 +151,15 @@ export function LeaveModule({
   const [editReason, setEditReason] = useState("");
   const [savingEdit, setSavingEdit] = useState(false);
   const [noticeDialog, setNoticeDialog] = useState<LeaveNoticeDialog | null>(null);
+  const [fcApproveTarget, setFcApproveTarget] = useState<LeaveRequest | null>(null);
+  const [fcApproveSigUrl, setFcApproveSigUrl] = useState<string | null>(null);
+  const [submittingFcApprove, setSubmittingFcApprove] = useState(false);
+  const [applicantSigUrl, setApplicantSigUrl] = useState<string | null>(() =>
+    findUserSignatureDataUrl({
+      userCode: account.code || account.username || account.id,
+      name: account.name,
+    })
+  );
   const [rejectTarget, setRejectTarget] = useState<LeaveRequest | null>(null);
   const [rejectReasonInput, setRejectReasonInput] = useState("");
 
@@ -169,13 +183,20 @@ export function LeaveModule({
       fetchAllWeeklyOffSchedules(),
       fetchAttendanceSettings(account.division),
       fetchCarryOverPolicies(),
+      fetchUserSignatures(),
     ]);
     setRequests(list);
     setHolidays(hols);
     setWeeklyOffMap(wOff);
     if (settings) setAttSettings(settings);
+    setApplicantSigUrl(
+      findUserSignatureDataUrl({
+        userCode: account.code || account.username || account.id,
+        name: account.name,
+      })
+    );
     setPolicyVersion((v) => v + 1);
-  }, [account.division]);
+  }, [account.division, account.code, account.username, account.id, account.name]);
 
   useEffect(() => {
     void loadData();
@@ -713,41 +734,76 @@ export function LeaveModule({
       }
     }
 
+    // Pastikan Pemohon sudah melengkapi TTD Digital agar surat PDF yang diunduh lengkap TTD Pemohon
+    const currentApplicantSig =
+      applicantSigUrl ||
+      findUserSignatureDataUrl({
+        userCode: account.code || account.username || account.id,
+        name: account.name,
+      });
+    if (!currentApplicantSig) {
+      setNoticeDialog({
+        tone: "warning",
+        title: "Tanda Tangan Pemohon Belum Diisi",
+        message:
+          "Silakan upload gambar TTD atau goreskan TTD Anda terlebih dahulu pada kolom Tanda Tangan Digital Pemohon agar surat pengajuan PDF yang diunduh sudah lengkap tanda tangan Anda.",
+        details: [
+          "Klik tombol Upload TTD (PNG/JPG) atau Gambar TTD langsung di form pengajuan ini.",
+          "TTD hanya perlu diisi sekali dan otomatis tersimpan untuk pengajuan berikutnya.",
+        ],
+      });
+      return;
+    }
+
     await executeCreateLeave();
   };
 
   const handleFcApprove = (req: LeaveRequest) => {
-    setNoticeDialog({
-      tone: "confirm",
-      title: `Konfirmasi Persetujuan FC (${req.id})`,
-      message: `Setujui pengajuan ${req.typeLabel} milik ${req.employee} (${req.dates})?`,
-      details: [
-        `Pemohon: ${req.employee} (${req.role} - ${req.area})`,
-        `Jenis & Durasi: ${req.typeLabel} (${req.days} hari efektif)`,
-        req.type === "annual_leave"
-          ? "Setelah ACC FC, status berubah menjadi Menunggu HO TTD agar dapat dicetak & diupload hasil TTD HO."
-          : req.type === "adjustment"
-          ? `Jam & status presensi pada tanggal tersebut akan otomatis dikoreksi ke ${req.adjustmentTime || "08:00"} WIB.`
+    setFcApproveSigUrl(
+      findUserSignatureDataUrl({
+        userCode: account.code || account.username || account.id,
+        name: account.name,
+      })
+    );
+    setFcApproveTarget(req);
+  };
+
+  const handleConfirmFcApproveModal = async () => {
+    if (!fcApproveTarget) return;
+    const req = fcApproveTarget;
+    const currentFcSig =
+      fcApproveSigUrl ||
+      findUserSignatureDataUrl({
+        userCode: account.code || account.username || account.id,
+        name: account.name,
+      });
+    if (!currentFcSig) {
+      setNoticeDialog({
+        tone: "warning",
+        title: "Tanda Tangan FC Belum Diisi",
+        message:
+          "Silakan upload gambar TTD atau gambar TTD FC terlebih dahulu pada kolom di atas agar file surat yang diunduh sudah lengkap tanda tangan Pemohon & FC.",
+      });
+      return;
+    }
+    setSubmittingFcApprove(true);
+    try {
+      const updated = await updateLeaveStatus(req.id, "fc_approve", account);
+      setRequests(updated);
+      setDetailTarget((prev) =>
+        prev && prev.id === req.id ? updated.find((u) => u.id === req.id) || prev : prev
+      );
+      setFcApproveTarget(null);
+      onToast(
+        req.type === "adjustment"
+          ? `Adjustment ${req.id} disetujui & ditandatangani FC — otomatis masuk hitungan Hadir (1) di Rekap Absensi!`
           : req.type === "cancellation"
-          ? "Kode C pada Rekap Absensi akan otomatis dihapus dan saldo cuti dikembalikan."
-          : "Status langsung berubah menjadi Approved dan otomatis masuk ke Rekap Absensi.",
-      ],
-      confirmLabel: "Ya, Setujui Sekarang",
-      onConfirm: async () => {
-        const updated = await updateLeaveStatus(req.id, "fc_approve", account);
-        setRequests(updated);
-        setDetailTarget((prev) =>
-          prev && prev.id === req.id ? updated.find((u) => u.id === req.id) || prev : prev
-        );
-        onToast(
-          req.type === "adjustment"
-            ? `Adjustment ${req.id} disetujui FC & otomatis masuk hitungan Hadir (1) di Rekap Absensi!`
-            : req.type === "cancellation"
-            ? `Pembatalan cuti ${req.id} disetujui FC - kode C dihapus dari Rekap Absensi & saldo cuti dikembalikan!`
-            : `Pengajuan ${req.id} disetujui FC!`
-        );
-      },
-    });
+          ? `Pembatalan cuti ${req.id} disetujui FC — kode C dihapus dari Rekap Absensi & saldo cuti dikembalikan!`
+          : `Pengajuan ${req.id} disetujui & ditandatangani FC! Surat PDF siap diunduh lengkap TTD Pemohon & FC.`
+      );
+    } finally {
+      setSubmittingFcApprove(false);
+    }
   };
 
   const handleFcReject = (req: LeaveRequest) => {
@@ -1913,6 +1969,20 @@ export function LeaveModule({
                 </div>
               )}
 
+              {/* Request TTD Digital Pemohon — otomatis terpasang di Surat PDF */}
+              <InlineSignaturePicker
+                account={account}
+                label={
+                  account.role === "FC"
+                    ? "Tanda Tangan Digital Pemohon / FC"
+                    : "Tanda Tangan Digital Pemohon"
+                }
+                helperText="Otomatis terpasang pada kolom Pemohon di surat PDF pengajuan Anda."
+                required
+                onSignatureChange={setApplicantSigUrl}
+                onToast={onToast}
+              />
+
               <div className="modal-foot">
                 <button
                   type="button"
@@ -1935,6 +2005,90 @@ export function LeaveModule({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Konfirmasi Persetujuan & TTD Digital FC */}
+      {fcApproveTarget && (
+        <div
+          className="modal-backdrop"
+          onClick={() => !submittingFcApprove && setFcApproveTarget(null)}
+        >
+          <div className="modal-card" style={{ maxWidth: 540 }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3>Persetujuan &amp; TTD Digital FC ({fcApproveTarget.id})</h3>
+              <button
+                type="button"
+                className="close-btn"
+                onClick={() => !submittingFcApprove && setFcApproveTarget(null)}
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div
+              style={{
+                padding: "10px 12px",
+                borderRadius: 10,
+                background: "#f8fafc",
+                border: "1px solid #e2e8f0",
+                fontSize: 12.5,
+                marginBottom: 14,
+                display: "flex",
+                flexDirection: "column",
+                gap: 4,
+              }}
+            >
+              <div>
+                <strong>Pemohon:</strong> {fcApproveTarget.employee} ({fcApproveTarget.role} -{" "}
+                {fcApproveTarget.area})
+              </div>
+              <div>
+                <strong>Pengajuan:</strong> {fcApproveTarget.typeLabel} • {fcApproveTarget.dates} (
+                <strong>{fcApproveTarget.days} hari efektif</strong>)
+              </div>
+              <div className="muted-text" style={{ fontSize: 11.5, marginTop: 2 }}>
+                {fcApproveTarget.type === "annual_leave"
+                  ? "Setelah disetujui & ditandatangani FC, status menjadi Menunggu HO TTD dan file surat PDF yang diunduh sudah lengkap TTD Pemohon + TTD FC."
+                  : fcApproveTarget.type === "adjustment"
+                  ? `Jam & status presensi pada tanggal tersebut otomatis dikoreksi ke ${
+                      fcApproveTarget.adjustmentTime || "08:00"
+                    } WIB.`
+                  : fcApproveTarget.type === "cancellation"
+                  ? "Kode C pada Rekap Absensi otomatis dihapus & saldo cuti dikembalikan."
+                  : "Status langsung menjadi Approved & otomatis masuk Rekap Absensi."}
+              </div>
+            </div>
+
+            <InlineSignaturePicker
+              account={account}
+              label="Tanda Tangan Digital Field Coordinator (FC)"
+              helperText="Wajib terisi agar surat PDF yang diunduh langsung lengkap TTD Pemohon & FC."
+              required
+              onSignatureChange={setFcApproveSigUrl}
+              onToast={onToast}
+            />
+
+            <div className="modal-foot">
+              <button
+                type="button"
+                className="btn-secondary"
+                disabled={submittingFcApprove}
+                onClick={() => setFcApproveTarget(null)}
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                className="btn-primary-action"
+                disabled={submittingFcApprove}
+                onClick={() => void handleConfirmFcApproveModal()}
+              >
+                <Check size={14} />{" "}
+                {submittingFcApprove ? "Memproses..." : "Setujui & Tanda Tangani"}
+              </button>
+            </div>
           </div>
         </div>
       )}

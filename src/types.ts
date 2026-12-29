@@ -170,6 +170,8 @@ export type SkpStatus =
   | "Pengajuan Toko Baru"
   | "Menunggu TTD TS"
   | "Sudah TTD"
+  | "Menunggu Review TTD Toko"
+  | "TTD Toko Disetujui"
   | "Menunggu Verifikasi FC"
   | "Program Jalan"
   | "Program Tidak Jalan"
@@ -179,7 +181,9 @@ export type SkpRevisionStage =
   | "TS_TO_FC"
   | "FC_RESUBMIT_TS"
   | "FC_TO_SALESMAN"
-  | "SALESMAN_RESUBMIT";
+  | "SALESMAN_RESUBMIT"
+  | "FC_TO_SALESMAN_STORE_SIGN"
+  | "SALESMAN_RESUBMIT_STORE_SIGN";
 
 export interface SkpRevisionFieldDiff {
   field: string;
@@ -256,6 +260,12 @@ export interface SkpDocument {
   signedProofDataUrl?: string;
   signedProofFiles?: SkpProofFile[];
   archivedProofFiles?: SkpProofFile[];
+  /** File SKP yang sudah ditandatangani Toko (diupload Salesman PIC -> direview FC sebelum Lapor Jalan/Tidak Jalan) */
+  storeSignedFiles?: SkpProofFile[];
+  storeSignedArchivedFiles?: SkpProofFile[];
+  storeSignedAt?: string;
+  storeSignedApprovedAt?: string;
+  storeSignedApprovedBy?: string;
   fcVerified?: boolean;
   revisionHistory?: SkpRevisionEntry[];
   createdAt?: string;

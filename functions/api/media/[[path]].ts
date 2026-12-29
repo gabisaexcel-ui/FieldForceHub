@@ -6,11 +6,15 @@ const ALLOWED_PREFIXES = [
   "attendance/",
   "program-photos/",
   "skp-proof/",
+  "skp-store-signed/",
   "leave-evidence/",
   "ho-signed/",
   "expense-receipts/",
   "transfer-proof/",
+  "refund-proof/",
   "violation-evidence/",
+  "signatures/",
+  "branding/",
   "uploads/",
 ];
 
