@@ -2857,7 +2857,7 @@ export async function generatePersonalExpensePdfBlob(
 
     cursorY = ((doc as any).lastAutoTable?.finalY || cursorY + 30) + 6;
 
-    // Siapkan lampiran foto nota kategori ini (diperkecil proporsional & disusun grid 2 kolom agar ringkas)
+    // Siapkan lampiran foto nota kategori ini (diperkecil ringkas & disusun grid 3 kolom)
     const photoCards: Array<{
       claim: ExpenseClaim;
       idx: number;
@@ -2866,10 +2866,11 @@ export async function generatePersonalExpensePdfBlob(
       drawH: number;
     }> = [];
 
-    const cardW = 88;
-    const cardGap = 6;
-    const maxImgW = 80;
-    const maxImgH = 44;
+    const colsPerRow = 3;
+    const cardGap = 4;
+    const cardW = (182 - cardGap * (colsPerRow - 1)) / colsPerRow; // 58mm per kartu
+    const maxImgW = 51;
+    const maxImgH = 29;
 
     for (let i = 0; i < catList.length; i += 1) {
       const c = catList[i];
@@ -2878,63 +2879,66 @@ export async function generatePersonalExpensePdfBlob(
       if (!dataUrl || !dataUrl.startsWith("data:image/")) continue;
 
       const dims = await getImageDimensionsFromDataUrl(dataUrl);
-      let drawW = 54;
-      let drawH = 38;
+      let drawW = 36;
+      let drawH = 26;
       if (dims && dims.width > 0 && dims.height > 0) {
         const ratio = dims.width / dims.height;
         if (maxImgW / maxImgH > ratio) {
           drawH = maxImgH;
-          drawW = Math.max(18, maxImgH * ratio);
+          drawW = Math.max(12, maxImgH * ratio);
         } else {
           drawW = maxImgW;
-          drawH = Math.max(18, maxImgW / ratio);
+          drawH = Math.max(12, maxImgW / ratio);
         }
       }
       photoCards.push({ claim: c, idx: i + 1, dataUrl, drawW, drawH });
     }
 
-    for (let p = 0; p < photoCards.length; p += 2) {
-      const pair = photoCards.slice(p, p + 2);
-      const rowImgH = Math.max(...pair.map((item) => item.drawH));
-      const boxH = rowImgH + 14;
+    for (let p = 0; p < photoCards.length; p += colsPerRow) {
+      const rowItems = photoCards.slice(p, p + colsPerRow);
+      const rowImgH = Math.max(...rowItems.map((item) => item.drawH));
+      const boxH = rowImgH + 14.5;
 
       if (cursorY + boxH > 272) {
         doc.addPage();
         cursorY = PDF_MARGIN.top + 2;
       }
 
-      pair.forEach((item, colIdx) => {
+      rowItems.forEach((item, colIdx) => {
         const boxX = 14 + colIdx * (cardW + cardGap);
         doc.setFillColor(...PDF_THEME.white);
         doc.setDrawColor(...PDF_THEME.border);
-        doc.setLineWidth(0.25);
-        doc.roundedRect(boxX, cursorY, cardW, boxH, 1.5, 1.5, "FD");
+        doc.setLineWidth(0.22);
+        doc.roundedRect(boxX, cursorY, cardW, boxH, 1.4, 1.4, "FD");
 
         doc.setFont("helvetica", "bold");
-        doc.setFontSize(7.4);
+        doc.setFontSize(6.8);
         doc.setTextColor(...PDF_THEME.ink);
+        doc.text(pdfSafeText(`#${item.idx} ${item.claim.id}`), boxX + 3, cursorY + 4.8);
+
+        doc.setFont("helvetica", "normal");
+        doc.setFontSize(6.3);
+        doc.setTextColor(...PDF_THEME.slateMuted);
         doc.text(
-          pdfSafeText(
-            `#${item.idx} ${item.claim.id} • ${item.claim.date} • ${currency.format(item.claim.amount)}`
-          ),
-          boxX + 3.5,
-          cursorY + 5.5
+          pdfSafeText(`${item.claim.date} | ${currency.format(item.claim.amount)}`),
+          boxX + 3,
+          cursorY + 8.4
         );
 
         const imgX = boxX + (cardW - item.drawW) / 2;
-        const imgY = cursorY + 8.5 + (rowImgH - item.drawH) / 2;
+        const imgY = cursorY + 10.2 + (rowImgH - item.drawH) / 2;
         try {
           const format = item.dataUrl.includes("image/png") ? "PNG" : "JPEG";
           doc.addImage(item.dataUrl, format, imgX, imgY, item.drawW, item.drawH);
         } catch {
           doc.setFont("helvetica", "italic");
-          doc.setFontSize(7.5);
+          doc.setFontSize(6.5);
           doc.setTextColor(...PDF_THEME.slateMuted);
-          doc.text("[Gambar nota tersimpan]", boxX + 4, cursorY + 18);
+          doc.text("[Gambar nota]", boxX + 3, cursorY + 18);
         }
       });
 
-      cursorY += boxH + 4;
+      cursorY += boxH + 3.5;
     }
     cursorY += 3;
   }
